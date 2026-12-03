@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import config, db, ecnu, media, transcribe
 
@@ -15,9 +16,38 @@ _started = False
 
 
 def enqueue(lesson_ids: list[int]) -> None:
+    """Lessons the platform already transcribed are imported right away; the rest queue
+    for download and local transcription, one at a time."""
     for lid in lesson_ids:
-        db.set_lesson(lid, status="queued", progress=None, error=None)
+        lesson = db.lesson(lid)
+        if lesson and lesson["platform_text"]:
+            db.set_lesson(lid, status="queued", progress=None, error=None)
+            _imports.submit(_import_platform, lid)
+        else:
+            db.set_lesson(lid, status="queued", progress=None, error=None)
     _wake.set()
+
+
+_imports = ThreadPoolExecutor(4, thread_name_prefix="relecture-import")
+
+
+def _import_platform(lesson_id: int) -> None:
+    try:
+        segments = ecnu.platform_transcript(lesson_id)
+        if not segments:
+            # Flag said yes but nothing came back: fall back to local transcription.
+            db.set_lesson(lesson_id, platform_text=0, status="queued")
+            _wake.set()
+            return
+        summary, mindmap = ecnu.platform_summary(lesson_id)
+        db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), summary=summary, mindmap=mindmap)
+        db.set_lesson(lesson_id, status="done", progress=1, source="platform",
+                      transcript=transcribe.tidy(segments))
+    except ecnu.NotLoggedIn:
+        db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
+    except Exception as e:
+        log.exception("import %s failed", lesson_id)
+        db.set_lesson(lesson_id, status="error", error=str(e)[:500])
 
 
 def start() -> None:
@@ -34,7 +64,7 @@ def _loop() -> None:
     while True:
         _wake.wait(timeout=30)
         _wake.clear()
-        while ids := db.queued():
+        while ids := db.queued(local_only=True):
             _run(ids[0])
 
 
@@ -88,7 +118,9 @@ def _run(lesson_id: int) -> None:
                 db.set_lesson(lesson_id, progress=round(p, 3))
 
         segments = transcribe.transcribe(audio, config.load(), prompt, on_asr)
-        db.set_lesson(lesson_id, status="done", progress=1, transcript=segments)
+        summary, mindmap = ecnu.platform_summary(lesson_id)
+        db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
+                      summary=summary, mindmap=mindmap)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
     except Exception as e:  # keep the worker alive

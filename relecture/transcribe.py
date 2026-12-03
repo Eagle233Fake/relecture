@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from pathlib import Path
@@ -105,13 +106,21 @@ def _api(audio: Path, asr: dict, prompt: str, on_progress: Progress) -> list[dic
     return _clean(segments)
 
 
+FILLER = re.compile(r"[嗯呃啊哎唉额哦噢诶，。、！？\s]+")
+
+
+def tidy(segments: list[dict]) -> list[dict]:
+    """Shared cleanup for transcripts from any source."""
+    return _clean(segments)
+
+
 def _clean(segments: list[dict]) -> list[dict]:
     out = []
     for s in segments:
         text = (s.get("text") or "").strip()
         # Whisper mixes ASCII punctuation into Chinese text.
         text = text.replace(",", "，").replace("?", "？").replace("!", "！")
-        if not text:
+        if not text or FILLER.fullmatch(text):
             continue
         if out and text == out[-1]["text"]:  # drop exact repeats, a common hallucination
             continue

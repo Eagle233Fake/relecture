@@ -140,13 +140,15 @@ def logout() -> None:
 # ---------- API ----------
 
 
-def _request(path: str, params: dict | None) -> httpx.Response:
+def _request(path: str, params: dict | None, body: dict | None = None) -> httpx.Response:
     sess = _session()
     jar = httpx.Cookies()
     for c in sess.get("state", {}).get("cookies", []):
         jar.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
     headers = {"User-Agent": UA, "jwt-token": sess.get("jwt", ""), "Accept": "application/json"}
     with httpx.Client(cookies=jar, headers=headers, timeout=30) as client:
+        if body is not None:
+            return client.post(API + path, params=params, json=body, follow_redirects=False)
         return client.get(API + path, params=params, follow_redirects=False)
 
 
@@ -156,13 +158,13 @@ def _expired(r: httpx.Response) -> bool:
     return "sso.ecnu.edu.cn" in r.headers.get("location", "")
 
 
-def _get(path: str, params: dict | None = None, _retry: bool = True) -> dict | list:
+def _get(path: str, params: dict | None = None, _retry: bool = True, body: dict | None = None) -> dict | list:
     if not has_session():
         raise NotLoggedIn("还没有登录 ECNU")
-    r = _request(path, params)
+    r = _request(path, params, body)
     if _expired(r):
         if _retry and refresh():
-            return _get(path, params, _retry=False)
+            return _get(path, params, False, body)
         raise NotLoggedIn("ECNU 登录已过期")
     if r.status_code != 200:
         raise PlatformError(f"{path} 返回 {r.status_code}")
@@ -229,8 +231,53 @@ def lessons(tecl_id: int) -> list[dict]:
             "begin_time": r.get("courBeginTime"),
             "end_time": r.get("courEndTime"),
             "has_video": 1 if r.get("courVodOpen") == 1 and r.get("vodEnable", 1) != 0 else 0,
+            "platform_text": 0,
         })
+    # Which lessons the platform has already transcribed: one call per lesson, run in parallel.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        for lesson, flags in zip(out, pool.map(lambda l: ai_flags(l["id"]), out)):
+            lesson["platform_text"] = 1 if flags.get("transferShow") else 0
     return out
+
+
+def ai_flags(lesson_id: int) -> dict:
+    """Which platform AI outputs exist for a lesson: pptShow, transferShow, courseSummaryShow."""
+    try:
+        return _get("/v1/course/ai/getAiFunctionShow", body={"courseId": lesson_id}) or {}
+    except PlatformError:
+        return {}
+
+
+def platform_transcript(lesson_id: int) -> list[dict]:
+    """The platform's own speech-to-text, as [{start, end, text}] in seconds."""
+    data = _get("/v1/course_vod_subtitle_with_keyword", {"courseId": lesson_id}) or {}
+    items = data.get("courseTransferEsDtoList") or []
+    return [
+        {"start": i["bg"] / 1000, "end": i["ed"] / 1000, "text": i.get("res") or ""}
+        for i in sorted(items, key=lambda i: i.get("bg", 0))
+        if i.get("res")
+    ]
+
+
+def platform_summary(lesson_id: int) -> tuple[dict | None, list | None]:
+    """The platform's lesson summary and mind map, when it has generated them."""
+    try:
+        data = _get(f"/v1/course/ai/textSummary/{lesson_id}")
+    except PlatformError:
+        return None, None
+    if not data:
+        return None, None
+    raw = data.get("summary") or {}
+    sections = []
+    for s in raw.get("documentSkims") or []:
+        tr = (s.get("timeRanges") or [{}])[0]
+        sections.append({"title": s.get("overview") or "", "content": s.get("content") or "",
+                         "start": tr.get("start", 0), "end": tr.get("end", 0)})
+    summary = {"overview": raw.get("fullOverview") or "", "sections": sections} if (sections or raw.get("fullOverview")) else None
+    mindmap = (data.get("mindmap") or {}).get("nodes")
+    return summary, mindmap
 
 
 def video_urls(lesson_id: int) -> list[dict]:

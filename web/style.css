@@ -127,6 +127,14 @@ td.act { text-align: right; width: 1%; white-space: nowrap; }
 .para { display: grid; grid-template-columns: 3.5em 1fr; column-gap: 14px; margin: 0 0 10px; }
 .para time { color: var(--muted); font-size: 12px; padding-top: .45em; text-align: right; }
 .para p { margin: 0; font: 16px/1.95 var(--serif); }
+.overview { max-width: 40em; margin: 0 0 16px; line-height: 1.8; }
+.chapter { max-width: calc(36em + 3.5em + 14px); margin: 28px 0 14px; padding-left: calc(3.5em + 14px); }
+.chapter h2 { position: relative; font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.chapter h2 time {
+  position: absolute; right: calc(100% + 14px); top: .3em;
+  font-size: 12px; font-weight: 400; color: var(--board);
+}
+.chapter p { margin: 0; color: var(--muted); line-height: 1.8; }
 .pins { display: grid; gap: 10px; align-content: start; padding-top: 6px; }
 .pin img { display: block; width: 100%; border: 1px solid var(--line); border-radius: 2px; background: #fff; }
 .pin time { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
@@ -149,7 +157,15 @@ form.settings h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 
 @media (max-width: 900px) {
   .row { grid-template-columns: minmax(0, 1fr); }
-  .pins { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); margin: 0 0 14px calc(3.5em + 14px); padding: 0; }
+  .overview { max-width: 40em; margin: 0 0 16px; line-height: 1.8; }
+.chapter { max-width: calc(36em + 3.5em + 14px); margin: 28px 0 14px; padding-left: calc(3.5em + 14px); }
+.chapter h2 { position: relative; font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.chapter h2 time {
+  position: absolute; right: calc(100% + 14px); top: .3em;
+  font-size: 12px; font-weight: 400; color: var(--board);
+}
+.chapter p { margin: 0; color: var(--muted); line-height: 1.8; }
+.pins { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); margin: 0 0 14px calc(3.5em + 14px); padding: 0; }
 }
 @media (max-width: 720px) {
   header { padding: 0 16px; }

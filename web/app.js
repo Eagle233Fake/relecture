@@ -157,7 +157,7 @@ async function viewCourse(id) {
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
-      <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部转写（${ready.length}）</button>
+      <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${ready.length}）</button>
     </div>
     <table>
       <thead><tr><th></th><th>上课时间</th><th>状态</th><th></th></tr></thead>
@@ -171,7 +171,7 @@ async function viewCourse(id) {
               l.status === "done"
                 ? `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>`
                 : l.has_video && ["new", "error"].includes(l.status)
-                ? `<button class="ghost" data-go="${l.id}">${l.status === "error" ? "重试" : "转写"}</button>`
+                ? `<button class="ghost" data-go="${l.id}">${l.status === "error" ? "重试" : l.platform_text ? "导入" : "转写"}</button>`
                 : ""
             }</td></tr>`
         )
@@ -198,6 +198,8 @@ async function viewLesson(id) {
   renderCourses(l.course_id);
   const paras = paragraphs(l.transcript || []);
   const slides = [...(l.slides || [])].sort((a, b) => a.t - b.t);
+  const sections = [...(l.summary?.sections || [])].sort((a, b) => a.start - b.start);
+  let ci = 0;
   // Pin each slide next to the paragraph being spoken when it appeared.
   let si = 0;
   const pin = (s) => `<a class="pin" href="${esc(s.image)}" target="_blank" rel="noreferrer">
@@ -208,6 +210,11 @@ async function viewLesson(id) {
     let pins = "";
     const until = i === paras.length - 1 ? Infinity : paras[i + 1].start;
     while (si < slides.length && slides[si].t < until) pins += pin(slides[si++]);
+    // The platform's section summaries become headings where each section starts.
+    while (ci < sections.length && sections[ci].start < until) {
+      const sec = sections[ci++];
+      body += `<section class="chapter"><h2><time>${fmtTs(sec.start)}</time>${esc(sec.title)}</h2><p>${esc(sec.content)}</p></section>`;
+    }
     body += `<div class="row"><div class="para"><time>${fmtTs(p.start)}</time><p>${esc(p.text)}</p></div><div class="pins">${pins}</div></div>`;
   });
   const file = `${l.course_name}-${(l.begin_time || "").slice(0, 10)}.txt`;
@@ -215,7 +222,8 @@ async function viewLesson(id) {
     <div class="reader">
       <div class="head">
         <h1>${esc(l.course_name)}</h1>
-        <p class="sub">${fmtWhen(l)}</p>
+        <p class="sub">${fmtWhen(l)}，${l.source === "platform" ? "平台转写" : "本机转写"}</p>
+        ${l.summary?.overview ? `<p class="overview">${esc(l.summary.overview)}</p>` : ""}
         <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt" download="${esc(file)}"><button class="ghost">下载文字稿</button></a></div>
       </div>
       ${body}

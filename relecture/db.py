@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS lessons (
     audio_path  TEXT,
     transcript  TEXT,                          -- JSON: [{start, end, text}]
     slides      TEXT,                          -- JSON: [{t, image, text}]
+    platform_text INTEGER NOT NULL DEFAULT 0,  -- platform already has a transcript
+    source      TEXT,                          -- platform | local
+    summary     TEXT,                          -- JSON: {overview, sections:[{title, content, start, end}]}
+    mindmap     TEXT,                          -- JSON: platform mind map nodes
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
@@ -45,8 +49,18 @@ def conn() -> sqlite3.Connection:
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        _migrate(c)
         _local.conn = c
     return c
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    have = {r[1] for r in c.execute("PRAGMA table_info(lessons)")}
+    for col, decl in (("platform_text", "INTEGER NOT NULL DEFAULT 0"), ("source", "TEXT"),
+                      ("summary", "TEXT"), ("mindmap", "TEXT")):
+        if col not in have:
+            c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
+    c.commit()
 
 
 @contextmanager
@@ -73,16 +87,17 @@ def upsert_course(course_id: int, name: str, teachers: list[str], term: str) -> 
 def upsert_lesson(lesson: dict) -> None:
     with tx() as c:
         c.execute(
-            """INSERT INTO lessons(id, course_id, week, begin_time, end_time, has_video)
-               VALUES(:id, :course_id, :week, :begin_time, :end_time, :has_video)
+            """INSERT INTO lessons(id, course_id, week, begin_time, end_time, has_video, platform_text)
+               VALUES(:id, :course_id, :week, :begin_time, :end_time, :has_video, :platform_text)
                ON CONFLICT(id) DO UPDATE SET week=excluded.week, begin_time=excluded.begin_time,
-               end_time=excluded.end_time, has_video=excluded.has_video""",
+               end_time=excluded.end_time, has_video=excluded.has_video,
+               platform_text=excluded.platform_text""",
             lesson,
         )
 
 
 def set_lesson(lesson_id: int, **fields) -> None:
-    for key in ("transcript", "slides"):
+    for key in ("transcript", "slides", "summary", "mindmap"):
         if key in fields and not isinstance(fields[key], (str, type(None))):
             fields[key] = json.dumps(fields[key], ensure_ascii=False)
     cols = ", ".join(f"{k}=?" for k in fields)
@@ -105,7 +120,8 @@ def courses() -> list[dict]:
 
 def lessons(course_id: int) -> list[dict]:
     rows = conn().execute(
-        """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error
+        """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error,
+                  platform_text, source
            FROM lessons WHERE course_id=? ORDER BY begin_time""",
         (course_id,),
     ).fetchall()
@@ -121,7 +137,7 @@ def lesson(lesson_id: int) -> dict | None:
     if not r:
         return None
     d = dict(r)
-    for key in ("transcript", "slides"):
+    for key in ("transcript", "slides", "summary", "mindmap"):
         d[key] = json.loads(d[key]) if d[key] else None
     return d
 
@@ -132,7 +148,10 @@ def reset_stuck() -> None:
         c.execute(
             "UPDATE lessons SET status='queued', progress=NULL WHERE status IN ('audio','transcribing')"
         )
+        # Platform imports run in memory; ones cut off by a restart go back to new.
+        c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1")
 
 
-def queued() -> list[int]:
-    return [r[0] for r in conn().execute("SELECT id FROM lessons WHERE status='queued' ORDER BY updated_at")]
+def queued(local_only: bool = False) -> list[int]:
+    where = "status='queued'" + (" AND platform_text=0" if local_only else "")
+    return [r[0] for r in conn().execute(f"SELECT id FROM lessons WHERE {where} ORDER BY updated_at")]
