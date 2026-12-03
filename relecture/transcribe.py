@@ -67,8 +67,17 @@ def download_model(settings: dict) -> None:
     snapshot_download(settings["asr"]["local_model"], endpoint=endpoint)
 
 
+# MLX keeps freed GPU buffers in a cache for reuse and, by default, lets it grow without
+# bound. In a long-running app that reached 12 GB after a few lectures and pushed the Mac
+# into swap, slowing transcription about tenfold. 1 GB of cache costs no speed.
+CACHE_LIMIT = 1 << 30
+
+
 def _local(audio: Path, model: str, prompt: str, on_progress: Progress) -> list[dict]:
+    import mlx.core as mx
     import mlx_whisper  # noqa: F401  (heavy import, only when used)
+
+    mx.set_cache_limit(CACHE_LIMIT)
 
     # A local path keeps mlx-whisper from contacting Hugging Face on every run.
     model = _model_path(model) or model
@@ -108,6 +117,7 @@ def _local(audio: Path, model: str, prompt: str, on_progress: Progress) -> list[
             )
         finally:
             module.tqdm = original
+            mx.clear_cache()  # give the memory back between lectures
     return _clean(result["segments"])
 
 
