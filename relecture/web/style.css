@@ -113,7 +113,7 @@ td.num { color: var(--muted); width: 2.5em; }
 td.when { white-space: nowrap; }
 td.state { width: 40%; }
 td.act { text-align: right; width: 1%; white-space: nowrap; }
-td.act button + button { margin-left: 6px; }
+td.act button + button, td.act a + button { margin-left: 6px; }
 
 .state-done { color: var(--board); }
 .state-error { color: var(--danger); }

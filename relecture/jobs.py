@@ -44,7 +44,7 @@ def enqueue(lesson_ids: list[int], local: bool = False) -> None:
 
 def refresh_platform_flags(lessons: list[dict]) -> int:
     """Ask the platform again which lessons it has transcribed since the last sync."""
-    todo = [l for l in lessons if not l["platform_text"] and l["has_video"] and l["status"] in ("new", "error")]
+    todo = [l for l in lessons if not l["platform_text"] and l["has_video"] and l["status"] in ("new", "error", "done")]
     changed = 0
     with ThreadPoolExecutor(8) as pool:
         for lesson, flags in zip(todo, pool.map(lambda l: ecnu.ai_flags(l["id"]), todo)):

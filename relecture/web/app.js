@@ -118,7 +118,7 @@ const RUNNING = ["queued", "audio", "downloaded", "model", "transcribing"];
 
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
-  if (l.status === "done") return `<span class="state-done">已完成</span>`;
+  if (l.status === "done") return `<span class="state-done">${l.source === "platform" ? "平台已转写" : "本机已转写"}</span>`;
   if (RUNNING.includes(l.status)) {
     const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
     const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
@@ -153,12 +153,16 @@ function paragraphs(segs) {
 let pollTimer;
 let refreshed = new Set(); // courses whose platform transcripts were re-checked this session
 
+// Every lesson with a recording gets both buttons; each is greyed out when it can't do
+// anything new (the platform has no transcript, or that version is already here).
 function actions(l) {
-  if (l.status === "done") return `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>`;
-  if (!l.has_video || !["new", "error"].includes(l.status)) return "";
-  if (!l.platform_text) return `<button class="ghost" data-go="${l.id}">${l.status === "error" ? "重试" : "本机转写"}</button>`;
-  // The platform has a transcript: import it, or transcribe ourselves anyway.
-  return `<button class="ghost" data-go="${l.id}">导入</button><button class="ghost" data-local="${l.id}">本机转写</button>`;
+  if (!l.has_video) return "";
+  const idle = ["new", "error", "done"].includes(l.status);
+  const done = l.status === "done";
+  const from = l.source || "local";
+  const off = (b) => (b ? "" : "disabled");
+  const view = done ? `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>` : "";
+  return `${view}<button class="ghost" data-go="${l.id}" ${off(idle && l.platform_text && !(done && from === "platform"))}>导入</button><button class="ghost" data-local="${l.id}" ${off(idle && !(done && from === "local"))}>本机转写</button>`;
 }
 
 async function viewCourse(id) {
