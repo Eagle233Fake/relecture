@@ -22,8 +22,9 @@
 | 某门课的所有节次 | `GET /v1/subject_vod_list_new?page.pageIndex=1&page.pageSize=1000&teclIds={teclId}&schoolOpenStatusFlag=false` | `data.records[]`：`id`（节次 ID，后面叫 courseId）、`courBeginTime`、`courEndTime`、`weekNumber`、`vodStatus` |
 | 某节课的视频地址 | `GET /v1/course_vod_urls_new?courseId={id}` | `data.courseVodViewList[]`：`url`（带 `auth_key` 签名的 MP4）、`viewNum`（机位）、`vodTime`（秒） |
 | 某节课的 PPT 截图 | `GET /v1/course/ai/ppt?courseId={id}` | `data.docList[]`：`imageUrl`、`imageSeekTime`（在视频里的秒数）、`ocrText`、`textKeywordList` |
-| 平台自带字幕 | `GET /v1/course_vod_subtitle_with_keyword?courseId={id}` | `data.courseTransferEsDtoList`；本次查看的课都是 `null` |
-| 平台 AI 总结 | `GET /v1/course/ai/textSummary/{id}` | 本次查看的课都是 `null` |
+| 这节课有哪些 AI 结果 | `POST /v1/course/ai/getAiFunctionShow`，body `{"courseId": id}` | `pptShow`、`transferShow`（有转写）、`courseSummaryShow`（有概要） |
+| 平台转写 | `GET /v1/course_vod_subtitle_with_keyword?courseId={id}` | `data.courseTransferEsDtoList[]`：`bg`/`ed`（毫秒）、`res`（文字） |
+| 平台概要 | `GET /v1/course/ai/textSummary/{id}` | `data.summary.fullOverview`（全课概述）、`data.summary.documentSkims[]`（`overview` 小标题、`content`、`timeRanges` 秒）、`data.mindmap.nodes`（思维导图） |
 
 ## 视频
 
@@ -35,6 +36,13 @@
 ## 实测耗时（M4，2026-12-03）
 
 一节 55 分钟的课：下载约 3 分钟，本机 `whisper-large-v3-turbo` 转写约 7.5 分钟，产出约 1.3 万字。
+
+## 平台自带的 AI 结果
+
+- 教学班的 AI 配置（`GET /v1/tecl-ai-show-config/{teclId}`）里列了 PPT、实时语音转写、点播语音转写、课程概要、知识点思维导图、AI 字幕精校。
+- 但每节课是否真的生成了，要看 `getAiFunctionShow`。2026-12-03 查了 5 门课共 120 节：58 节有转写和概要，62 节没有（主要是近几周的课），`transcript/optimize/tasks` 里的任务停在“初始化”。
+- 平台转写里有不少单独的“嗯，”“呃，”，Relecture 导入时会去掉。
+- Relecture 的策略：同步课程时顺便查每节课有没有平台转写。有的直接导入转写、概要、思维导图（约 1 秒）；没有的才下载视频，在本机转写。
 
 ## 课堂 PPT
 
