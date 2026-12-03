@@ -12,7 +12,7 @@ AUDIO_DIR = DATA_DIR / "audio"
 BROWSER_DIR = DATA_DIR / "browser"
 DB_PATH = DATA_DIR / "relecture.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
-COOKIES_PATH = DATA_DIR / "ecnu-cookies.json"
+SESSION_PATH = DATA_DIR / "ecnu-session.json"
 
 for d in (DATA_DIR, AUDIO_DIR, BROWSER_DIR):
     d.mkdir(parents=True, exist_ok=True)

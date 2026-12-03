@@ -38,6 +38,95 @@ def extract_audio(src: str, dest: Path, duration: float | None = None,
     return dest
 
 
+def loudness(url: str, at: float, seconds: int = 20) -> float:
+    """Mean volume in dB of a short clip. Silent tracks come back around -91 dB."""
+    out = subprocess.run(
+        [FFMPEG, "-hide_banner", "-nostdin", "-ss", str(int(at)), "-t", str(seconds), "-i", url,
+         "-vn", "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True, text=True, timeout=120,
+    ).stderr
+    m = re.search(r"mean_volume: (-?[\d.]+) dB", out)
+    return float(m.group(1)) if m else -200.0
+
+
+SILENT_DB = -70.0
+
+
+def remote_size(url: str) -> int:
+    import httpx
+
+    try:
+        return int(httpx.head(url, timeout=20, follow_redirects=True).headers.get("content-length", 0)) or 1 << 62
+    except httpx.HTTPError:
+        return 1 << 62
+
+
+def download(url: str, dest: Path, connections: int = 12,
+             on_progress: Callable[[float], None] | None = None) -> Path:
+    """Fetch a file with parallel HTTP range requests.
+
+    The course video server caps each connection at roughly 1.3 MB/s, and MP4 audio is
+    interleaved with video, so the whole file has to come down either way. Splitting it
+    into ranges is several times faster than one ffmpeg stream.
+    """
+    import threading
+
+    import httpx
+
+    size = int(httpx.head(url, timeout=30, follow_redirects=True).headers["content-length"])
+    part = (size + connections - 1) // connections
+    done = [0]
+    lock = threading.Lock()
+    errors: list[Exception] = []
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with open(tmp, "wb") as f:
+        f.truncate(size)
+
+    def fetch(start: int, end: int) -> None:
+        pos = start
+        for attempt in range(5):
+            try:
+                with httpx.stream("GET", url, headers={"Range": f"bytes={pos}-{end}"}, timeout=60) as r:
+                    r.raise_for_status()
+                    with open(tmp, "r+b") as f:
+                        f.seek(pos)
+                        for chunk in r.iter_bytes(1 << 16):
+                            f.write(chunk)
+                            pos += len(chunk)
+                            with lock:
+                                done[0] += len(chunk)
+                                if on_progress:
+                                    on_progress(done[0] / size)
+                return
+            except Exception as e:  # resume this range from where it stopped
+                if attempt == 4:
+                    errors.append(e)
+
+    threads = [threading.Thread(target=fetch, args=(i * part, min(size, (i + 1) * part) - 1))
+               for i in range(connections)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors or done[0] < size:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"下载失败：{errors[0] if errors else '文件不完整'}")
+    tmp.rename(dest)
+    return dest
+
+
+def copy_audio(video: Path, dest: Path) -> Path:
+    """Copy the audio track out of a local video without re-encoding."""
+    tmp = dest.with_suffix(".part.m4a")
+    r = subprocess.run([FFMPEG, "-y", "-nostdin", "-loglevel", "error", "-i", str(video),
+                        "-vn", "-c:a", "copy", str(tmp)], capture_output=True, text=True)
+    if r.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        return extract_audio(str(video), dest)
+    tmp.rename(dest)
+    return dest
+
+
 def load_pcm(src: Path):
     """Decode to 16 kHz mono float32, the format Whisper expects.
 

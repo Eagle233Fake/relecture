@@ -109,6 +109,8 @@ def _clean(segments: list[dict]) -> list[dict]:
     out = []
     for s in segments:
         text = (s.get("text") or "").strip()
+        # Whisper mixes ASCII punctuation into Chinese text.
+        text = text.replace(",", "，").replace("?", "？").replace("!", "！")
         if not text:
             continue
         if out and text == out[-1]["text"]:  # drop exact repeats, a common hallucination

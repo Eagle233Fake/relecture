@@ -4,9 +4,12 @@
 
 ## 登录
 
-- 访问 `courses.ecnu.edu.cn` 会跳到统一身份认证 `sso.ecnu.edu.cn`（OAuth2/CAS，登录页带网易易盾验证码），登录后回到 `courses.ecnu.edu.cn/jy-application-resourcemanage-ui/#/home`。
-- 接口鉴权**依赖 HttpOnly 的会话 cookie**。前端每个请求还会带 `jwt-token` 请求头（JWT 存在 sessionStorage，有效期 24 小时），但实测只带 JWT、不带 cookie 时会被重定向回登录页；反过来，只带 cookie 就能正常调用。
-- 因为有验证码，Relecture 不自动填账号密码，而是**打开一个真实的浏览器窗口让用户自己登录**，登录后把这个浏览器的 cookie 保存在本地（`data/`），之后的接口请求都带上它。会话过期就再登录一次。
+- 访问 `courses.ecnu.edu.cn` 会跳到统一身份认证 `sso.ecnu.edu.cn`（CAS 协议，登录页带网易易盾验证码），登录后回到 `courses.ecnu.edu.cn/jy-application-resourcemanage-ui/#/home`。
+- 接口鉴权需要两样东西同时具备：
+  1. 请求头 `jwt-token`：JWT 存在页面的 sessionStorage（键名 `jy-application-resourcemanage-ui_STORAGE_KEY_JWT_TOKEN`），有效期 24 小时；
+  2. 学校域名下的 cookie：既有 `courses.ecnu.edu.cn` 的 `SESSION`、`route` 等，也有设在 `.ecnu.edu.cn` 上的。只带其中一部分，网关（APISIX）会 302 跳到 `sfwg.ecnu.edu.cn` 的登录页。
+- **登录后有时会停在 SSO 自助页**（`sso-self.ecnu.edu.cn/cas-success/?ticket=…`），不会跳回课程平台。这个页面正在用一次性票据换取会话，**这时候跳走会让登录失效**。Relecture 的做法是：等这个地址停稳几秒后，再重新打开课程平台，这时 SSO 已经登录，会直接进入。
+- Relecture 的流程：打开一个真实的浏览器窗口，让用户自己登录（有验证码，不代填密码）。进入课程平台后，读取 JWT 和浏览器的完整 storage state（包含会话 cookie），保存到 `data/ecnu-session.json`。JWT 过期后，先用保存的 state 在无界面浏览器里重新打开平台，静默拿到新 JWT；SSO 会话也失效了，才再弹出窗口。
 
 ## 接口（前缀 `/jy-application-resourcemanage`）
 
@@ -24,9 +27,14 @@
 
 ## 视频
 
-- 一节课有多个机位（`viewNum` 1/3/4/5 等），时长相同，都是 MP4，一个机位 55 分钟约 850 MB。哪个机位收音最好还没确认，目前先取第一个。
-- 视频地址里的 `auth_key` 形如 `{时间戳}-0-0-{md5}`，由接口实时签发。Relecture 每次下载前重新调用接口取地址，不保存旧地址。
-- 只需要音频时，用 ffmpeg 直接从 URL 抽音轨，不在本地保留整段视频。
+- 一节课有多个机位（`viewNum` 1/3/4/5 等），时长相同，都是 MP4。
+- **每个机位都有自己的音轨，只有一个是讲课的麦克风**。实测一节课：机位 1 的平均音量约 -3 dB（讲课声音），机位 3、4 约 -50 dB（教室环境音），机位 5 是 -91 dB（静音）。哪个机位有声音可能随教室变化，所以 Relecture 下载前在每个机位的中段取 20 秒测音量，选最响的那个。全部都很安静时直接报错，避免 Whisper 在静音上编出“请不吝点赞订阅”之类的句子。
+- 视频服务器每个连接大约 1.3 MB/s。MP4 的音频和视频交错存放，抽音轨也得把整个文件读完。所以 Relecture 先用 12 个连接分段并行下载（一节 840 MB 的课约 3 分钟），再在本地直接拷出音轨（原本就是 16 kHz 单声道 AAC，不用重新编码），然后删掉视频。
+- 视频地址里的 `auth_key` 由接口实时签发，Relecture 每次下载前重新调用接口取地址，不保存旧地址。
+
+## 实测耗时（M4，2026-12-03）
+
+一节 55 分钟的课：下载约 3 分钟，本机 `whisper-large-v3-turbo` 转写约 7.5 分钟，产出约 1.3 万字。
 
 ## 课堂 PPT
 
@@ -34,6 +42,5 @@
 
 ## 还没确认
 
-- 会话 cookie 能保持多久。
-- 各个机位分别是什么画面，哪个机位音质最好。
+- SSO 会话能保持多久（决定多久需要重新弹窗登录）。
 - 平台自带字幕什么情况下会有（老师开启？）。

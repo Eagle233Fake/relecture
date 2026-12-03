@@ -17,6 +17,14 @@ WEB = Path(__file__).resolve().parent.parent / "web"
 app = FastAPI(title="Relecture")
 
 
+@app.middleware("http")
+async def _no_cache(request, call_next):
+    # Local app: always serve the current frontend instead of a stale cached copy.
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.on_event("startup")
 def _startup() -> None:
     jobs.start()

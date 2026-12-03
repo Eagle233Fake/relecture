@@ -49,7 +49,13 @@ def _run(lesson_id: int) -> None:
             views = ecnu.video_urls(lesson_id)
             if not views:
                 raise RuntimeError("这节课没有回放")
-            view = views[0]
+            # Each camera view has its own audio track and only one carries the lecturer's
+            # mic; the others are faint room audio or silence. Sample the middle of each.
+            mid = (views[0].get("seconds") or 1200) / 2
+            loud = {v["url"]: media.loudness(v["url"], mid) for v in views}
+            view = max(views, key=lambda v: loud[v["url"]])
+            if loud[view["url"]] < media.SILENT_DB:
+                raise RuntimeError("这节课的录像没有声音")
             last = [0.0]
 
             def on_audio(p: float) -> None:
@@ -57,7 +63,12 @@ def _run(lesson_id: int) -> None:
                     last[0] = p
                     db.set_lesson(lesson_id, progress=round(p, 3))
 
-            media.extract_audio(view["url"], audio, view.get("seconds"), on_audio)
+            video = config.AUDIO_DIR / f"{lesson_id}.mp4"
+            try:
+                media.download(view["url"], video, on_progress=on_audio)
+                media.copy_audio(video, audio)
+            finally:
+                video.unlink(missing_ok=True)
             db.set_lesson(lesson_id, audio_path=str(audio))
 
         slides = lesson.get("slides")

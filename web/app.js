@@ -94,7 +94,8 @@ function renderCourses(activeId) {
     ? courses
         .map(
           (c) => `<a class="course ${c.id === activeId ? "active" : ""}" href="#/course/${c.id}">
-            ${esc(c.name)}<small>${esc(c.teachers)} · ${c.transcribed || 0}/${c.lessons}</small></a>`
+            <span>${esc(c.name)}</span><span class="count" title="已转写 / 总节数">${c.transcribed || 0}/${c.lessons}</span>
+            <span class="teachers">${esc(c.teachers)}</span></a>`
         )
         .join("")
     : "";
@@ -112,13 +113,37 @@ const STATUS = {
 };
 
 function statusCell(l) {
-  if (l.status === "error") return `<span class="status-error" title="${esc(l.error)}">失败：${esc(l.error)}</span>`;
-  if (l.status === "done") return `<span class="status-done">已完成</span>`;
+  if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
+  if (l.status === "done") return `<span class="state-done">已完成</span>`;
   if (["queued", "audio", "transcribing"].includes(l.status)) {
-    const pct = l.progress != null && l.status !== "queued" ? ` ${Math.round(l.progress * 100)}%` : "";
-    return `<span class="status-run">${STATUS[l.status]}${pct}</span>`;
+    const p = l.status === "queued" || l.progress == null ? 0 : l.progress;
+    const pct = l.status === "queued" ? "" : ` ${Math.round(p * 100)}%`;
+    return `<span class="state-run">${STATUS[l.status]}${pct}<span class="bar"><i style="width:${p * 100}%"></i></span></span>`;
   }
-  return l.has_video ? "" : `<span class="sub">无回放</span>`;
+  return l.has_video ? "" : `<span class="sub">没有回放</span>`;
+}
+
+const fmtWhen = (l) => {
+  const t = l.begin_time || "";
+  const date = t ? `${+t.slice(5, 7)}月${+t.slice(8, 10)}日 ${t.slice(11, 16)}` : "";
+  return l.week ? `第 ${l.week} 周，${date}` : date;
+};
+
+// Whisper segments are a few seconds long; group them into readable paragraphs.
+function paragraphs(segs) {
+  const out = [];
+  for (const s of segs) {
+    const last = out[out.length - 1];
+    if (last && s.start - last.start < 60 && last.text.length < 220 && s.start - last.end < 3) {
+      // Whisper rarely ends a short segment with punctuation; join with a comma.
+      last.text += (/[，。？！、；：,.?!]$/.test(last.text) ? "" : "，") + s.text;
+      last.end = s.end;
+    } else {
+      out.push({ ...s });
+    }
+  }
+  for (const p of out) if (!/[。？！.?!]$/.test(p.text)) p.text = p.text.replace(/[，,]?$/, "。");
+  return out;
 }
 
 let pollTimer;
@@ -135,13 +160,13 @@ async function viewCourse(id) {
       <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部转写（${ready.length}）</button>
     </div>
     <table>
-      <thead><tr><th></th><th>时间</th><th>状态</th><th></th></tr></thead>
+      <thead><tr><th></th><th>上课时间</th><th>状态</th><th></th></tr></thead>
       <tbody>${lessons
         .map(
-          (l, i) => `<tr class="row">
+          (l, i) => `<tr>
             <td class="num">${i + 1}</td>
-            <td>${l.week ? `第 ${l.week} 周 · ` : ""}${fmtDate(l.begin_time)}</td>
-            <td>${statusCell(l)}</td>
+            <td class="when">${fmtWhen(l)}</td>
+            <td class="state">${statusCell(l)}</td>
             <td class="act">${
               l.status === "done"
                 ? `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>`
@@ -168,30 +193,33 @@ async function queue(ids, courseId) {
   viewCourse(courseId);
 }
 
-async function viewLesson(id, tab = "text") {
+async function viewLesson(id) {
   const l = await api(`/lessons/${id}`);
   renderCourses(l.course_id);
-  const segs = l.transcript || [];
-  const slides = l.slides || [];
-  const body =
-    tab === "slides"
-      ? slides.length
-        ? slides
-            .map(
-              (s) => `<div class="slide"><a href="${esc(s.image)}" target="_blank" rel="noreferrer"><img loading="lazy" src="${esc(s.image)}" alt=""></a>
-                <div><time class="sub">${fmtTs(s.t)}</time><p>${esc(s.text)}</p></div></div>`
-            )
-            .join("")
-        : `<p class="empty">这节课没有幻灯片</p>`
-      : segs.map((s) => `<div class="seg"><time>${fmtTs(s.start)}</time><div>${esc(s.text)}</div></div>`).join("");
+  const paras = paragraphs(l.transcript || []);
+  const slides = [...(l.slides || [])].sort((a, b) => a.t - b.t);
+  // Pin each slide next to the paragraph being spoken when it appeared.
+  let si = 0;
+  const pin = (s) => `<a class="pin" href="${esc(s.image)}" target="_blank" rel="noreferrer">
+      <img loading="lazy" src="${esc(s.image)}" alt="${esc(s.text.slice(0, 80))}"><time>${fmtTs(s.t)}</time></a>`;
+  let body = "";
+  paras.forEach((p, i) => {
+    // Slides shown while this paragraph was spoken sit beside it.
+    let pins = "";
+    const until = i === paras.length - 1 ? Infinity : paras[i + 1].start;
+    while (si < slides.length && slides[si].t < until) pins += pin(slides[si++]);
+    body += `<div class="row"><div class="para"><time>${fmtTs(p.start)}</time><p>${esc(p.text)}</p></div><div class="pins">${pins}</div></div>`;
+  });
+  const file = `${l.course_name}-${(l.begin_time || "").slice(0, 10)}.txt`;
   $("#main").innerHTML = `
-    <h1>${esc(l.course_name)}</h1>
-    <p class="sub">${l.week ? `第 ${l.week} 周 · ` : ""}${esc(fmtDate(l.begin_time))} · <a href="/api/lessons/${id}/transcript.txt" download="${esc(l.course_name)}-${esc((l.begin_time || "").slice(0, 10))}.txt">下载文字稿</a></p>
-    <div class="tabs">
-      <a href="#/lesson/${id}" class="${tab === "text" ? "on" : ""}">文字稿</a>
-      <a href="#/lesson/${id}/slides" class="${tab === "slides" ? "on" : ""}">幻灯片 ${slides.length || ""}</a>
-    </div>
-    ${body}`;
+    <div class="reader">
+      <div class="head">
+        <h1>${esc(l.course_name)}</h1>
+        <p class="sub">${fmtWhen(l)}</p>
+        <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt" download="${esc(file)}"><button class="ghost">下载文字稿</button></a></div>
+      </div>
+      ${body}
+    </div>`;
 }
 
 async function viewSettings() {
@@ -303,7 +331,7 @@ function route() {
   let m;
   const fail = (e) => ($("#main").innerHTML = `<p class="empty status-error">${esc(e.message)}</p>`);
   if ((m = h.match(/^\/course\/(\d+)$/))) viewCourse(+m[1]).catch(fail);
-  else if ((m = h.match(/^\/lesson\/(\d+)(\/slides)?$/))) viewLesson(+m[1], m[2] ? "slides" : "text").catch(fail);
+  else if ((m = h.match(/^\/lesson\/(\d+)$/))) viewLesson(+m[1]).catch(fail);
   else if (h === "/settings") viewSettings().catch(fail);
   else viewHome();
 }
