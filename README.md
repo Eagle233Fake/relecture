@@ -42,6 +42,7 @@ uv sync
 uv run relecture             # 打开应用窗口
 uv run relecture --server    # 只启动服务，在浏览器里打开 http://127.0.0.1:8321（登录要在应用窗口里完成）
 ./packaging/build-mac.sh     # 打包成 dist/Relecture.app 和发布用的 zip
+./packaging/release-mac.sh   # 打包并发布到 Homebrew tap（先改 pyproject.toml 里的版本号）
 ```
 
 环境变量 `RELECTURE_DATA` 可以换数据目录。
