@@ -135,9 +135,15 @@ function fmtLeft(sec) {
 
 const RUNNING = ["queued", "audio", "downloaded", "model", "transcribing"];
 
+function doneLabel(l) {
+  if (l.source === "platform") return "平台已转写";
+  if (l.span_end == null) return "本机已转写";
+  return l.span_start > 0 ? "本机已转写（只含上课时间）" : "本机已转写（不含下课后）";
+}
+
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
-  if (l.status === "done") return `<span class="state-done">${l.source === "platform" ? "平台已转写" : "本机已转写"}</span>`;
+  if (l.status === "done") return `<span class="state-done">${doneLabel(l)}</span>`;
   if (RUNNING.includes(l.status)) {
     const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
     const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;

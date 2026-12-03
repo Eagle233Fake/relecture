@@ -217,7 +217,7 @@ def _transcribe(lesson_id: int) -> None:
                 db.set_lesson(lesson_id, progress=round(p, 3))
 
         started = time.time()
-        source, offset = audio, 0.0
+        source, offset, window = audio, 0.0, None
         if settings["asr"].get("trim_to_class"):
             window = class_window(lesson, media.duration(audio))
             if window:
@@ -235,8 +235,10 @@ def _transcribe(lesson_id: int) -> None:
         global _lecture_seconds
         _lecture_seconds = time.time() - started
         summary, mindmap = ecnu.platform_summary(lesson_id)
+        span = window or (None, None)  # recorded so the page can say what was transcribed
         db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
-                      summary=summary, mindmap=mindmap, audio_path=None)
+                      summary=summary, mindmap=mindmap, audio_path=None,
+                      span_start=span[0], span_end=span[1])
         # The transcript is what we keep; a lecture's audio is ~20 MB. On failure the audio
         # stays, so a retry skips the download.
         audio.unlink(missing_ok=True)

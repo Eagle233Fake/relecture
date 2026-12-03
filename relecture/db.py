@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS lessons (
     mindmap     TEXT,                          -- JSON: platform mind map nodes
     want_local  INTEGER NOT NULL DEFAULT 0,    -- transcribe ourselves even if the platform has text
     stage_started REAL,                        -- unix time the current download/transcription began
+    span_start  REAL,                          -- part of the recording our transcription covered,
+    span_end    REAL,                          --   in seconds; NULL = the whole recording
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
@@ -60,7 +62,8 @@ def _migrate(c: sqlite3.Connection) -> None:
     have = {r[1] for r in c.execute("PRAGMA table_info(lessons)")}
     for col, decl in (("platform_text", "INTEGER NOT NULL DEFAULT 0"), ("source", "TEXT"),
                       ("summary", "TEXT"), ("mindmap", "TEXT"),
-                      ("want_local", "INTEGER NOT NULL DEFAULT 0"), ("stage_started", "REAL")):
+                      ("want_local", "INTEGER NOT NULL DEFAULT 0"), ("stage_started", "REAL"),
+                      ("span_start", "REAL"), ("span_end", "REAL")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
     c.commit()
@@ -124,7 +127,7 @@ def courses() -> list[dict]:
 def lessons(course_id: int) -> list[dict]:
     rows = conn().execute(
         """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error,
-                  platform_text, source, stage_started
+                  platform_text, source, stage_started, span_start, span_end
            FROM lessons WHERE course_id=? ORDER BY begin_time""",
         (course_id,),
     ).fetchall()
