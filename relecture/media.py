@@ -127,6 +127,25 @@ def copy_audio(video: Path, dest: Path) -> Path:
     return dest
 
 
+def duration(src: Path) -> float:
+    """Length of a media file in seconds, read from ffmpeg's header dump."""
+    import re
+
+    r = subprocess.run([FFMPEG, "-nostdin", "-i", str(src)], capture_output=True, text=True)
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
+    if not m:
+        raise RuntimeError(f"读不出音频时长：{src.name}")
+    h, mi, se = m.groups()
+    return int(h) * 3600 + int(mi) * 60 + float(se)
+
+
+def cut(src: Path, dest: Path, start: float, end: float) -> Path:
+    """Copy [start, end) seconds of an audio file without re-encoding."""
+    subprocess.run([FFMPEG, "-y", "-nostdin", "-loglevel", "error", "-ss", f"{start:.2f}", "-to", f"{end:.2f}",
+                    "-i", str(src), "-c", "copy", str(dest)], check=True, capture_output=True)
+    return dest
+
+
 def load_pcm(src: Path):
     """Decode to 16 kHz mono float32, the format Whisper expects.
 

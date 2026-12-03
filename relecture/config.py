@@ -30,6 +30,7 @@ DEFAULTS: dict = {
         "base_url": "",
         "api_key": "",
         "model": "whisper-1",
+        "trim_to_class": False,  # skip the recording's minutes outside class time
     },
 }
 

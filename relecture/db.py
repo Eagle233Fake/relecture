@@ -175,6 +175,16 @@ def active() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def previous_end(course_id: int, begin_time: str) -> str | None:
+    """When the course's previous lesson ended, if it was earlier the same day."""
+    r = conn().execute(
+        """SELECT MAX(end_time) FROM lessons WHERE course_id=? AND end_time<=?
+           AND substr(end_time,1,10)=substr(?,1,10)""",
+        (course_id, begin_time, begin_time),
+    ).fetchone()
+    return r[0] if r else None
+
+
 def count_downloaded() -> int:
     return conn().execute("SELECT COUNT(*) FROM lessons WHERE status='downloaded'").fetchone()[0]
 

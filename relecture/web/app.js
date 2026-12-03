@@ -291,6 +291,8 @@ async function viewSettings() {
           <div class="field"><label>API Key</label><input name="asr.api_key" type="password" autocomplete="off" placeholder="${keyPh(s.asr.has_key)}"></div>
           <div class="field"><label>模型</label><input name="asr.model" value="${esc(s.asr.model)}"></div>
         </div>
+        <div class="field"><label>范围</label>
+          <div class="radio"><label><input type="checkbox" name="asr.trim_to_class" ${s.asr.trim_to_class ? "checked" : ""}>只转写上课时间</label></div></div>
       </section>
       <section>
         <h2>大模型</h2>
@@ -338,6 +340,7 @@ async function viewSettings() {
       const [sec, key] = k.split(".");
       out[sec][key] = v;
     });
+    out.asr.trim_to_class = f["asr.trim_to_class"].checked; // unchecked boxes are left out of FormData
     return out;
   };
   f.onsubmit = async (e) => {

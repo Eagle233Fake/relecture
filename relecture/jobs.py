@@ -146,6 +146,33 @@ def _download(lesson_id: int) -> None:
 
 
 # ---------- transcription ----------
+#
+# Recordings run a few minutes before and after class (55 minutes for a 45-minute class).
+# In back-to-back classes the teacher usually talks through the break, so the end of one
+# recording and the start of the next hold the same speech. Trimming therefore:
+# - always drops the tail after class ends: the next recording has it, or it is after class;
+# - drops the head before class only for the day's first lesson, where it is the room
+#   before class starts (slow for Whisper and prone to made-up sentences). Otherwise the
+#   head is the break, which no other recording keeps.
+
+
+def class_window(lesson: dict, seconds: float) -> tuple[float, float] | None:
+    from datetime import datetime
+
+    try:
+        begin = datetime.fromisoformat(lesson["begin_time"])
+        end = datetime.fromisoformat(lesson["end_time"])
+    except (TypeError, ValueError):
+        return None
+    length = (end - begin).total_seconds()
+    margin = (seconds - length) / 2  # recording assumed centred on class time
+    if length <= 0 or margin <= 30:
+        return None
+    prev = db.previous_end(lesson["course_id"], lesson["begin_time"])
+    back_to_back = prev is not None and (begin - datetime.fromisoformat(prev)).total_seconds() <= 20 * 60
+    start = 0.0 if back_to_back else margin
+    return start, margin + length
+
 
 
 def _transcribe_loop() -> None:
@@ -188,7 +215,21 @@ def _transcribe(lesson_id: int) -> None:
                 db.set_lesson(lesson_id, progress=round(p, 3))
 
         started = time.time()
-        segments = transcribe.transcribe(audio, settings, prompt, on_asr)
+        source, offset = audio, 0.0
+        if settings["asr"].get("trim_to_class"):
+            window = class_window(lesson, media.duration(audio))
+            if window:
+                offset = window[0]
+                source = media.cut(audio, audio.with_suffix(".class.m4a"), *window)
+        try:
+            segments = transcribe.transcribe(source, settings, prompt, on_asr)
+        finally:
+            if source != audio:
+                source.unlink(missing_ok=True)
+        # Keep timestamps on the recording's timeline, which slides and the video use.
+        for seg in segments:
+            seg["start"] = round(seg["start"] + offset, 2)
+            seg["end"] = round(seg["end"] + offset, 2)
         global _lecture_seconds
         _lecture_seconds = time.time() - started
         summary, mindmap = ecnu.platform_summary(lesson_id)
