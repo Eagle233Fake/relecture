@@ -6,10 +6,13 @@
 
 ## 安装
 
-需要 Apple 芯片（M1 及以后）的 Mac，macOS 13.5 或更高版本。
+需要 Apple 芯片（M1 及以后）的 Mac，macOS 13 或更高版本，以及 [Homebrew](https://brew.sh)。
 
-1. 下载 `Relecture-x.y.z.dmg`，打开后把 Relecture 拖进“应用程序”。
-2. 第一次打开时，macOS 会提示无法验证开发者，点“完成”关掉。打开“系统设置 → 隐私与安全性”，在下方找到 Relecture，点“仍要打开”。之后双击就能打开。
+```bash
+brew install --cask eagle233fake/tap/relecture
+```
+
+更新用 `brew upgrade --cask relecture`。
 
 第一次使用：
 
@@ -26,7 +29,7 @@ Key 保存在系统钥匙串里。
 
 ## 数据
 
-数据都在 `~/Library/Application Support/Relecture`：课程列表、文字稿、设置、登录状态。转写完成后音频会删掉。删除这个文件夹就清空了所有记录。
+数据都在 `~/Library/Application Support/Relecture`：课程列表、文字稿、设置、登录状态。转写完成后音频会删掉。`brew uninstall --zap --cask relecture` 会连同这个文件夹一起删掉。
 
 课程录像的版权归学校和授课老师所有，请只用于个人学习。
 
@@ -38,7 +41,7 @@ Key 保存在系统钥匙串里。
 uv sync
 uv run relecture             # 打开应用窗口
 uv run relecture --server    # 只启动服务，在浏览器里打开 http://127.0.0.1:8321（登录要在应用窗口里完成）
-./packaging/build-mac.sh     # 打包成 dist/Relecture.app 和 .dmg
+./packaging/build-mac.sh     # 打包成 dist/Relecture.app 和发布用的 zip
 ```
 
 环境变量 `RELECTURE_DATA` 可以换数据目录。

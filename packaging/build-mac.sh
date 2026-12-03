@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Relecture.app and Relecture.dmg for Apple Silicon Macs into dist/.
+# Build Relecture.app and the zip the Homebrew cask downloads, into dist/ (Apple Silicon).
 set -e
 cd "$(dirname "$0")/.."
 VERSION=$(uv run python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
@@ -27,13 +27,10 @@ uv run pyinstaller --noconfirm --clean --windowed \
 /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 13.5" dist/Relecture.app/Contents/Info.plist 2>/dev/null || true
 
 # Ad-hoc signature: required on Apple Silicon. Not notarized, so the first launch needs
-# right-click > Open (see README).
+# the Homebrew cask to clear the quarantine flag.
 codesign --force --deep --sign - dist/Relecture.app
 
-rm -f "dist/Relecture-$VERSION.dmg"
-STAGE=$(mktemp -d)
-cp -R dist/Relecture.app "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname Relecture -srcfolder "$STAGE" -ov -format UDZO "dist/Relecture-$VERSION.dmg" >/dev/null
-rm -rf "$STAGE"
-echo "dist/Relecture-$VERSION.dmg"
+# ditto keeps the bundle's symlinks and code signature intact; plain zip does not.
+rm -f "dist/Relecture-$VERSION.zip"
+ditto -c -k --keepParent dist/Relecture.app "dist/Relecture-$VERSION.zip"
+shasum -a 256 "dist/Relecture-$VERSION.zip"
