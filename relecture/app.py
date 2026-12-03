@@ -108,12 +108,19 @@ def transcript_txt(lesson_id: int):
 
 class Ids(BaseModel):
     ids: list[int]
+    local: bool = False  # transcribe ourselves even when the platform has a transcript
 
 
 @app.post("/api/transcribe")
 def transcribe(body: Ids):
-    jobs.enqueue(body.ids)
+    jobs.enqueue(body.ids, local=body.local)
     return {"queued": len(body.ids)}
+
+
+@app.post("/api/courses/{course_id}/refresh")
+def refresh_course(course_id: int):
+    """Pick up transcripts the platform produced since the last sync."""
+    return {"changed": _platform_call(jobs.refresh_platform_flags, db.lessons(course_id))}
 
 
 # ---------- settings ----------

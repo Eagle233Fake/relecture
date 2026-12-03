@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     begin_time  TEXT,
     end_time    TEXT,
     has_video   INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | model | transcribing | done | error
+    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | downloaded | model | transcribing | done | error
     progress    REAL,
     error       TEXT,
     audio_path  TEXT,
@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     source      TEXT,                          -- platform | local
     summary     TEXT,                          -- JSON: {overview, sections:[{title, content, start, end}]}
     mindmap     TEXT,                          -- JSON: platform mind map nodes
+    want_local  INTEGER NOT NULL DEFAULT 0,    -- transcribe ourselves even if the platform has text
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
@@ -57,7 +58,8 @@ def conn() -> sqlite3.Connection:
 def _migrate(c: sqlite3.Connection) -> None:
     have = {r[1] for r in c.execute("PRAGMA table_info(lessons)")}
     for col, decl in (("platform_text", "INTEGER NOT NULL DEFAULT 0"), ("source", "TEXT"),
-                      ("summary", "TEXT"), ("mindmap", "TEXT")):
+                      ("summary", "TEXT"), ("mindmap", "TEXT"),
+                      ("want_local", "INTEGER NOT NULL DEFAULT 0")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
     c.commit()
@@ -143,15 +145,29 @@ def lesson(lesson_id: int) -> dict | None:
 
 
 def reset_stuck() -> None:
-    """Jobs interrupted by a restart go back to the queue."""
+    """Jobs interrupted by a restart go back to where they can resume."""
     with tx() as c:
+        c.execute("UPDATE lessons SET status='queued', progress=NULL WHERE status='audio'")
         c.execute(
-            "UPDATE lessons SET status='queued', progress=NULL WHERE status IN ('audio','model','transcribing')"
+            """UPDATE lessons SET status=CASE WHEN audio_path IS NULL THEN 'queued' ELSE 'downloaded' END,
+               progress=NULL WHERE status IN ('model','transcribing')"""
         )
         # Platform imports run in memory; ones cut off by a restart go back to new.
-        c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1")
+        c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1 AND want_local=0")
 
 
-def queued(local_only: bool = False) -> list[int]:
-    where = "status='queued'" + (" AND platform_text=0" if local_only else "")
-    return [r[0] for r in conn().execute(f"SELECT id FROM lessons WHERE {where} ORDER BY updated_at")]
+def next_to_download() -> int | None:
+    r = conn().execute(
+        """SELECT id FROM lessons WHERE status='queued' AND (platform_text=0 OR want_local=1)
+           ORDER BY updated_at LIMIT 1"""
+    ).fetchone()
+    return r[0] if r else None
+
+
+def count_downloaded() -> int:
+    return conn().execute("SELECT COUNT(*) FROM lessons WHERE status='downloaded'").fetchone()[0]
+
+
+def next_downloaded() -> int | None:
+    r = conn().execute("SELECT id FROM lessons WHERE status='downloaded' ORDER BY updated_at LIMIT 1").fetchone()
+    return r[0] if r else None

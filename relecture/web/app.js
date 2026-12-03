@@ -107,18 +107,21 @@ const STATUS = {
   new: "",
   queued: "排队中",
   audio: "下载音频",
+  downloaded: "等待转写",
   model: "下载语音模型",
   transcribing: "转写中",
   done: "已完成",
   error: "失败",
 };
 
+const RUNNING = ["queued", "audio", "downloaded", "model", "transcribing"];
+
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
   if (l.status === "done") return `<span class="state-done">已完成</span>`;
-  if (["queued", "audio", "model", "transcribing"].includes(l.status)) {
-    const p = l.status === "queued" || l.progress == null ? 0 : l.progress;
-    const pct = ["queued", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
+  if (RUNNING.includes(l.status)) {
+    const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
+    const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
     return `<span class="state-run">${STATUS[l.status]}${pct}<span class="bar"><i style="width:${p * 100}%"></i></span></span>`;
   }
   return l.has_video ? "" : `<span class="sub">没有回放</span>`;
@@ -148,6 +151,15 @@ function paragraphs(segs) {
 }
 
 let pollTimer;
+let refreshed = new Set(); // courses whose platform transcripts were re-checked this session
+
+function actions(l) {
+  if (l.status === "done") return `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>`;
+  if (!l.has_video || !["new", "error"].includes(l.status)) return "";
+  if (!l.platform_text) return `<button class="ghost" data-go="${l.id}">${l.status === "error" ? "重试" : "本机转写"}</button>`;
+  // The platform has a transcript: import it, or transcribe ourselves anyway.
+  return `<button class="ghost" data-go="${l.id}">导入</button><button class="ghost" data-local="${l.id}">本机转写</button>`;
+}
 
 async function viewCourse(id) {
   renderCourses(id);
@@ -168,29 +180,31 @@ async function viewCourse(id) {
             <td class="num">${i + 1}</td>
             <td class="when">${fmtWhen(l)}</td>
             <td class="state">${statusCell(l)}</td>
-            <td class="act">${
-              l.status === "done"
-                ? `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>`
-                : l.has_video && ["new", "error"].includes(l.status)
-                ? `<button class="ghost" data-go="${l.id}">${l.status === "error" ? "重试" : l.platform_text ? "导入" : "转写"}</button>`
-                : ""
-            }</td></tr>`
+            <td class="act">${actions(l)}</td></tr>`
         )
         .join("")}</tbody>
     </table>`;
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue([+b.dataset.go], id)));
+  $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = () => queue([+b.dataset.local], id, true)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
 
+  if (!refreshed.has(id) && session.logged_in) {
+    refreshed.add(id);
+    api(`/courses/${id}/refresh`, { method: "POST" })
+      .then((r) => r.changed && location.hash === `#/course/${id}` && viewCourse(id))
+      .catch(() => {});
+  }
+
   clearTimeout(pollTimer);
-  if (lessons.some((l) => ["queued", "audio", "model", "transcribing"].includes(l.status))) {
+  if (lessons.some((l) => RUNNING.includes(l.status))) {
     pollTimer = setTimeout(() => location.hash === `#/course/${id}` && viewCourse(id), 2000);
   } else {
     loadCourses().then(() => renderCourses(id));
   }
 }
 
-async function queue(ids, courseId) {
-  await api("/transcribe", { method: "POST", body: { ids } });
+async function queue(ids, courseId, local = false) {
+  await api("/transcribe", { method: "POST", body: { ids, local } });
   viewCourse(courseId);
 }
 

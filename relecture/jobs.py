@@ -1,4 +1,14 @@
-"""Background worker: lesson -> audio -> transcript, one lesson at a time."""
+"""Background work for lessons.
+
+Three lanes:
+- imports: lessons the platform already transcribed; a few API calls, run in parallel.
+- downloads: video -> audio for lessons we transcribe ourselves, one at a time
+  (the download already uses 12 connections).
+- transcription: Whisper on the GPU, one at a time.
+
+Downloads run ahead of transcription, so the next lecture's audio is ready when the
+current one finishes; at most LOOKAHEAD lectures wait on disk.
+"""
 
 from __future__ import annotations
 
@@ -11,33 +21,46 @@ from . import config, db, ecnu, media, transcribe
 
 log = logging.getLogger("relecture.jobs")
 
-_wake = threading.Event()
+LOOKAHEAD = 2
+
+_wake_download = threading.Event()
+_wake_transcribe = threading.Event()
+_imports = ThreadPoolExecutor(4, thread_name_prefix="relecture-import")
 _started = False
 
 
-def enqueue(lesson_ids: list[int]) -> None:
-    """Lessons the platform already transcribed are imported right away; the rest queue
-    for download and local transcription, one at a time."""
+def enqueue(lesson_ids: list[int], local: bool = False) -> None:
+    """Queue lessons. Platform-transcribed ones are imported unless `local` asks for our
+    own transcription."""
     for lid in lesson_ids:
         lesson = db.lesson(lid)
-        if lesson and lesson["platform_text"]:
-            db.set_lesson(lid, status="queued", progress=None, error=None)
+        if not lesson:
+            continue
+        db.set_lesson(lid, status="queued", progress=None, error=None, want_local=1 if local else 0)
+        if lesson["platform_text"] and not local:
             _imports.submit(_import_platform, lid)
-        else:
-            db.set_lesson(lid, status="queued", progress=None, error=None)
-    _wake.set()
+    _wake_download.set()
 
 
-_imports = ThreadPoolExecutor(4, thread_name_prefix="relecture-import")
+def refresh_platform_flags(lessons: list[dict]) -> int:
+    """Ask the platform again which lessons it has transcribed since the last sync."""
+    todo = [l for l in lessons if not l["platform_text"] and l["has_video"] and l["status"] in ("new", "error")]
+    changed = 0
+    with ThreadPoolExecutor(8) as pool:
+        for lesson, flags in zip(todo, pool.map(lambda l: ecnu.ai_flags(l["id"]), todo)):
+            if flags.get("transferShow"):
+                db.set_lesson(lesson["id"], platform_text=1)
+                changed += 1
+    return changed
 
 
 def _import_platform(lesson_id: int) -> None:
     try:
         segments = ecnu.platform_transcript(lesson_id)
         if not segments:
-            # Flag said yes but nothing came back: fall back to local transcription.
+            # Flag said yes but nothing came back: fall back to our own transcription.
             db.set_lesson(lesson_id, platform_text=0, status="queued")
-            _wake.set()
+            _wake_download.set()
             return
         summary, mindmap = ecnu.platform_summary(lesson_id)
         db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), summary=summary, mindmap=mindmap)
@@ -56,23 +79,34 @@ def start() -> None:
         return
     _started = True
     db.reset_stuck()
-    threading.Thread(target=_loop, name="relecture-worker", daemon=True).start()
-    _wake.set()
+    threading.Thread(target=_download_loop, name="relecture-download", daemon=True).start()
+    threading.Thread(target=_transcribe_loop, name="relecture-transcribe", daemon=True).start()
+    _wake_download.set()
+    _wake_transcribe.set()
 
 
-def _loop() -> None:
+# ---------- downloads ----------
+
+
+def _download_loop() -> None:
     while True:
-        _wake.wait(timeout=30)
-        _wake.clear()
-        while ids := db.queued(local_only=True):
-            _run(ids[0])
+        _wake_download.wait(timeout=30)
+        _wake_download.clear()
+        while (lid := db.next_to_download()) is not None:
+            if db.count_downloaded() >= LOOKAHEAD:
+                break  # the transcriber wakes us when it takes one
+            _download(lid)
+            _wake_transcribe.set()
 
 
-def _run(lesson_id: int) -> None:
+def _download(lesson_id: int) -> None:
     lesson = db.lesson(lesson_id)
-    if not lesson:
-        return
     try:
+        if not lesson["want_local"] and ecnu.ai_flags(lesson_id).get("transferShow"):
+            # The platform finished its own transcript since we last looked.
+            db.set_lesson(lesson_id, platform_text=1)
+            _imports.submit(_import_platform, lesson_id)
+            return
         audio = config.AUDIO_DIR / f"{lesson_id}.m4a"
         if not audio.exists():
             db.set_lesson(lesson_id, status="audio", progress=0)
@@ -99,14 +133,46 @@ def _run(lesson_id: int) -> None:
                 media.copy_audio(video, audio)
             finally:
                 video.unlink(missing_ok=True)
-            db.set_lesson(lesson_id, audio_path=str(audio))
+        db.set_lesson(lesson_id, status="downloaded", progress=None, audio_path=str(audio))
+    except ecnu.NotLoggedIn:
+        db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
+    except Exception as e:  # keep the loop alive
+        log.exception("download %s failed", lesson_id)
+        db.set_lesson(lesson_id, status="error", error=str(e)[:500])
+
+
+# ---------- transcription ----------
+
+
+def _transcribe_loop() -> None:
+    while True:
+        _wake_transcribe.wait(timeout=30)
+        _wake_transcribe.clear()
+        while (lid := db.next_downloaded()) is not None:
+            _transcribe(lid)
+            _wake_download.set()
+
+
+def _transcribe(lesson_id: int) -> None:
+    lesson = db.lesson(lesson_id)
+    audio = config.AUDIO_DIR / f"{lesson_id}.m4a"
+    try:
+        if not audio.exists():
+            db.set_lesson(lesson_id, status="queued", audio_path=None)  # download again
+            _wake_download.set()
+            return
+        settings = config.load()
+        if settings["asr"]["mode"] == "local" and not transcribe.model_ready(settings):
+            db.set_lesson(lesson_id, status="model", progress=None)
+            transcribe.download_model(settings)
+        db.set_lesson(lesson_id, status="transcribing", progress=0)
+        # Signal the downloader now: this lesson no longer counts as waiting.
+        _wake_download.set()
 
         slides = lesson.get("slides")
         if slides is None:
             slides = ecnu.slides(lesson_id)
             db.set_lesson(lesson_id, slides=slides)
-
-        db.set_lesson(lesson_id, status="transcribing", progress=0)
         keywords = [k for s in slides for k in s.get("keywords", [])]
         prompt = transcribe.build_prompt(lesson["course_name"], keywords)
         last_t = [0.0, time.monotonic()]
@@ -117,20 +183,15 @@ def _run(lesson_id: int) -> None:
                 last_t[0], last_t[1] = p, now
                 db.set_lesson(lesson_id, progress=round(p, 3))
 
-        settings = config.load()
-        if settings["asr"]["mode"] == "local" and not transcribe.model_ready(settings):
-            db.set_lesson(lesson_id, status="model", progress=None)
-            transcribe.download_model(settings)
-            db.set_lesson(lesson_id, status="transcribing", progress=0)
         segments = transcribe.transcribe(audio, settings, prompt, on_asr)
         summary, mindmap = ecnu.platform_summary(lesson_id)
         db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
                       summary=summary, mindmap=mindmap, audio_path=None)
-        # The transcript is what we keep; a lecture's audio is ~50 MB. On failure the audio
+        # The transcript is what we keep; a lecture's audio is ~20 MB. On failure the audio
         # stays, so a retry skips the download.
         audio.unlink(missing_ok=True)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
-    except Exception as e:  # keep the worker alive
-        log.exception("lesson %s failed", lesson_id)
+    except Exception as e:
+        log.exception("transcribe %s failed", lesson_id)
         db.set_lesson(lesson_id, status="error", error=str(e)[:500])
