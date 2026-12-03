@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, db, ecnu, media, transcribe
+from . import awake, config, db, ecnu, media, transcribe
 
 log = logging.getLogger("relecture.jobs")
 
@@ -99,7 +99,8 @@ def _download_loop() -> None:
         while (lid := db.next_to_download()) is not None:
             if db.count_downloaded() >= LOOKAHEAD:
                 break  # the transcriber wakes us when it takes one
-            _download(lid)
+            with awake.working():
+                _download(lid)
             _wake_transcribe.set()
 
 
@@ -180,7 +181,8 @@ def _transcribe_loop() -> None:
         _wake_transcribe.wait(timeout=30)
         _wake_transcribe.clear()
         while (lid := db.next_downloaded()) is not None:
-            _transcribe(lid)
+            with awake.working():
+                _transcribe(lid)
             _wake_download.set()
 
 
@@ -252,8 +254,10 @@ MIN_PROGRESS = 0.03  # below this the rate is still noise
 
 def remaining(lesson: dict) -> float | None:
     """Seconds left in the lesson's current download or transcription, from its rate so far."""
-    p, started = lesson.get("progress"), lesson.get("stage_started")
-    if lesson["status"] not in ("audio", "transcribing") or not started or not p or p < MIN_PROGRESS:
+    p, started = lesson.get("progress") or 0, lesson.get("stage_started")
+    if lesson["status"] == "transcribing" and (not started or p < MIN_PROGRESS):
+        return _lecture_seconds * (1 - p)  # rate not settled yet: assume a typical lecture
+    if lesson["status"] not in ("audio", "transcribing") or not started or p < MIN_PROGRESS:
         return None
     return (time.time() - started) / p * (1 - p)
 
