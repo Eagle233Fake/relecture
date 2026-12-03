@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "relecture",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "relecture"],
+      "port": 8321
+    }
+  ]
+}

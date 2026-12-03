@@ -1,0 +1,138 @@
+"""SQLite storage for courses, lessons and transcripts."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+
+from .config import DB_PATH
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS courses (
+    id          INTEGER PRIMARY KEY,      -- platform teclId
+    source      TEXT NOT NULL DEFAULT 'ecnu',
+    name        TEXT NOT NULL,
+    teachers    TEXT,
+    term        TEXT,
+    updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS lessons (
+    id          INTEGER PRIMARY KEY,      -- platform courseId
+    course_id   INTEGER NOT NULL REFERENCES courses(id),
+    week        INTEGER,
+    begin_time  TEXT,
+    end_time    TEXT,
+    has_video   INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | transcribing | done | error
+    progress    REAL,
+    error       TEXT,
+    audio_path  TEXT,
+    transcript  TEXT,                          -- JSON: [{start, end, text}]
+    slides      TEXT,                          -- JSON: [{t, image, text}]
+    updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+_local = threading.local()
+
+
+def conn() -> sqlite3.Connection:
+    c = getattr(_local, "conn", None)
+    if c is None:
+        c = sqlite3.connect(DB_PATH, check_same_thread=False)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+        c.executescript(SCHEMA)
+        _local.conn = c
+    return c
+
+
+@contextmanager
+def tx():
+    c = conn()
+    try:
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+
+
+def upsert_course(course_id: int, name: str, teachers: list[str], term: str) -> None:
+    with tx() as c:
+        c.execute(
+            """INSERT INTO courses(id, name, teachers, term) VALUES(?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET name=excluded.name, teachers=excluded.teachers,
+               term=excluded.term, updated_at=CURRENT_TIMESTAMP""",
+            (course_id, name, "、".join(teachers), term),
+        )
+
+
+def upsert_lesson(lesson: dict) -> None:
+    with tx() as c:
+        c.execute(
+            """INSERT INTO lessons(id, course_id, week, begin_time, end_time, has_video)
+               VALUES(:id, :course_id, :week, :begin_time, :end_time, :has_video)
+               ON CONFLICT(id) DO UPDATE SET week=excluded.week, begin_time=excluded.begin_time,
+               end_time=excluded.end_time, has_video=excluded.has_video""",
+            lesson,
+        )
+
+
+def set_lesson(lesson_id: int, **fields) -> None:
+    for key in ("transcript", "slides"):
+        if key in fields and not isinstance(fields[key], (str, type(None))):
+            fields[key] = json.dumps(fields[key], ensure_ascii=False)
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with tx() as c:
+        c.execute(
+            f"UPDATE lessons SET {cols}, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (*fields.values(), lesson_id),
+        )
+
+
+def courses() -> list[dict]:
+    rows = conn().execute(
+        """SELECT c.*, COUNT(l.id) AS lessons,
+                  SUM(l.status='done') AS transcribed
+           FROM courses c LEFT JOIN lessons l ON l.course_id=c.id
+           GROUP BY c.id ORDER BY c.term DESC, c.name"""
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def lessons(course_id: int) -> list[dict]:
+    rows = conn().execute(
+        """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error
+           FROM lessons WHERE course_id=? ORDER BY begin_time""",
+        (course_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def lesson(lesson_id: int) -> dict | None:
+    r = conn().execute(
+        """SELECT l.*, c.name AS course_name FROM lessons l
+           JOIN courses c ON c.id=l.course_id WHERE l.id=?""",
+        (lesson_id,),
+    ).fetchone()
+    if not r:
+        return None
+    d = dict(r)
+    for key in ("transcript", "slides"):
+        d[key] = json.loads(d[key]) if d[key] else None
+    return d
+
+
+def reset_stuck() -> None:
+    """Jobs interrupted by a restart go back to the queue."""
+    with tx() as c:
+        c.execute(
+            "UPDATE lessons SET status='queued', progress=NULL WHERE status IN ('audio','transcribing')"
+        )
+
+
+def queued() -> list[int]:
+    return [r[0] for r in conn().execute("SELECT id FROM lessons WHERE status='queued' ORDER BY updated_at")]

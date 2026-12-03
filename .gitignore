@@ -1,0 +1,8 @@
+# 课程内容、登录状态、密钥：一律不进仓库
+data/
+.env
+
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

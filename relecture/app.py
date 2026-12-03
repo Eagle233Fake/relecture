@@ -1,0 +1,144 @@
+"""HTTP API and static frontend."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, db, ecnu, jobs, llm
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+
+app = FastAPI(title="Relecture")
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    jobs.start()
+
+
+def _platform_call(fn, *args):
+    try:
+        return fn(*args)
+    except ecnu.NotLoggedIn as e:
+        raise HTTPException(401, str(e))
+    except ecnu.PlatformError as e:
+        raise HTTPException(502, str(e))
+
+
+# ---------- account ----------
+
+_login_task: asyncio.Task | None = None
+
+
+@app.get("/api/session")
+async def session():
+    logged_in = await asyncio.to_thread(ecnu.check)
+    return {"logged_in": logged_in, "logging_in": bool(_login_task and not _login_task.done())}
+
+
+@app.post("/api/login")
+async def login():
+    global _login_task
+    if _login_task and not _login_task.done():
+        return {"started": False}
+    _login_task = asyncio.create_task(ecnu.login())
+    return {"started": True}
+
+
+@app.post("/api/logout")
+def logout():
+    ecnu.logout()
+    return {"ok": True}
+
+
+# ---------- courses ----------
+
+
+@app.post("/api/sync")
+def sync():
+    term = _platform_call(ecnu.current_term)
+    courses = _platform_call(ecnu.my_courses)
+    for c in courses:
+        db.upsert_course(c["id"], c["name"], c["teachers"], term)
+        for lesson in _platform_call(ecnu.lessons, c["id"]):
+            db.upsert_lesson(lesson)
+    return {"courses": len(courses)}
+
+
+@app.get("/api/courses")
+def courses():
+    return db.courses()
+
+
+@app.get("/api/courses/{course_id}/lessons")
+def lessons(course_id: int):
+    return db.lessons(course_id)
+
+
+@app.get("/api/lessons/{lesson_id}")
+def lesson(lesson_id: int):
+    d = db.lesson(lesson_id)
+    if not d:
+        raise HTTPException(404)
+    d.pop("audio_path", None)
+    return d
+
+
+@app.get("/api/lessons/{lesson_id}/transcript.txt", response_class=PlainTextResponse)
+def transcript_txt(lesson_id: int):
+    d = db.lesson(lesson_id)
+    if not d or not d["transcript"]:
+        raise HTTPException(404)
+    return "\n".join(f"[{_ts(s['start'])}] {s['text']}" for s in d["transcript"])
+
+
+class Ids(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/transcribe")
+def transcribe(body: Ids):
+    jobs.enqueue(body.ids)
+    return {"queued": len(body.ids)}
+
+
+# ---------- settings ----------
+
+
+@app.get("/api/settings")
+def get_settings():
+    return config.public_view(config.load())
+
+
+@app.put("/api/settings")
+def put_settings(patch: dict):
+    return config.public_view(config.save(patch))
+
+
+@app.post("/api/settings/test-llm")
+def test_llm():
+    try:
+        return {"reply": llm.ping(config.load())}
+    except Exception as e:
+        raise HTTPException(400, str(e)[:300])
+
+
+# ---------- frontend ----------
+
+app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(WEB / "index.html")
+
+
+def _ts(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
