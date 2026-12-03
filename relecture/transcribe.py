@@ -112,6 +112,10 @@ def _local(audio: Path, model: str, prompt: str, on_progress: Progress) -> list[
                 initial_prompt=prompt,
                 verbose=False,
                 condition_on_previous_text=False,  # avoids long repetition loops in lectures
+                # Whisper re-decodes a window at rising temperatures (up to 6 times) when it
+                # is unsure, which classroom audio often is. On a quiet stretch that tripled
+                # the time while the text came out nearly the same; one retry is enough.
+                temperature=(0.0, 0.4),
                 hallucination_silence_threshold=2.0,
                 word_timestamps=True,  # required by hallucination_silence_threshold
             )
