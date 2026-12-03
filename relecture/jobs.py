@@ -117,10 +117,18 @@ def _run(lesson_id: int) -> None:
                 last_t[0], last_t[1] = p, now
                 db.set_lesson(lesson_id, progress=round(p, 3))
 
-        segments = transcribe.transcribe(audio, config.load(), prompt, on_asr)
+        settings = config.load()
+        if settings["asr"]["mode"] == "local" and not transcribe.model_ready(settings):
+            db.set_lesson(lesson_id, status="model", progress=None)
+            transcribe.download_model(settings)
+            db.set_lesson(lesson_id, status="transcribing", progress=0)
+        segments = transcribe.transcribe(audio, settings, prompt, on_asr)
         summary, mindmap = ecnu.platform_summary(lesson_id)
         db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
-                      summary=summary, mindmap=mindmap)
+                      summary=summary, mindmap=mindmap, audio_path=None)
+        # The transcript is what we keep; a lecture's audio is ~50 MB. On failure the audio
+        # stays, so a retry skips the download.
+        audio.unlink(missing_ok=True)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
     except Exception as e:  # keep the worker alive

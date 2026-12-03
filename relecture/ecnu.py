@@ -2,19 +2,19 @@
 
 The platform has no public API. These are the endpoints its own web UI calls;
 see docs/ecnu-platform.md. Auth relies on HttpOnly session cookies set after SSO,
-so login happens in a real browser window and we keep its cookies.
+so login happens in a Relecture window and we keep its cookies.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
+import threading
 import time
 
 import httpx
 
-from .config import BROWSER_DIR, SESSION_PATH
+from .config import SESSION_PATH
 
 HOST = "https://courses.ecnu.edu.cn"
 API = HOST + "/jy-application-resourcemanage"
@@ -36,13 +36,14 @@ class PlatformError(Exception):
 # ---------- login ----------
 #
 # The platform UI keeps a JWT in sessionStorage and sends it as a `jwt-token` header,
-# alongside session cookies set on courses.ecnu.edu.cn and .ecnu.edu.cn. After the user
-# signs in once in a visible window, we save the JWT plus the browser's full storage
-# state (cookies of every ecnu.edu.cn host, session cookies included). When the JWT
-# expires, a headless browser loaded with that state reopens the platform; if the SSO
-# session is still alive on the server, a new JWT comes back without a password.
+# alongside session cookies set on courses.ecnu.edu.cn and .ecnu.edu.cn. The user signs
+# in inside a Relecture window (a system WebKit view whose cookies persist between
+# launches); we then save the JWT plus the platform's cookies. When the JWT expires, a
+# hidden window reopens the platform: if the SSO session is still alive, a new JWT comes
+# back without a password. Only when that fails does the user see the login window again.
 
 JWT_KEY = "jy-application-resourcemanage-ui_STORAGE_KEY_JWT_TOKEN"
+UI = HOST + "/jy-application-resourcemanage-ui/"
 log = logging.getLogger("relecture.ecnu")
 
 
@@ -50,78 +51,83 @@ class NeedInteractive(Exception):
     pass
 
 
-async def login(headless: bool = False, timeout_s: int = 300) -> None:
-    from playwright.async_api import async_playwright
+def login(hidden: bool = False, timeout_s: int = 300) -> None:
+    """Open the platform in a Relecture window and wait until the user is signed in."""
+    import webview
 
-    async with async_playwright() as p:
-        if headless:
-            if not SESSION_PATH.exists():
+    if not webview.windows:
+        raise NotLoggedIn("请在 Relecture 应用里登录")
+    closed = threading.Event()
+    win = webview.create_window("登录 ECNU", HOME, width=1000, height=760, hidden=hidden)
+    win.events.closed += lambda *_: closed.set()
+    try:
+        deadline = time.monotonic() + (25 if hidden else timeout_s)
+        nudge_after, last_url = 0.0, ""
+        while time.monotonic() < deadline:
+            if closed.is_set():
+                raise NotLoggedIn("登录窗口被关闭")
+            try:
+                url = win.get_current_url() or ""
+            except Exception:
+                url = ""  # still loading
+            if url.startswith(UI):
+                jwt = win.evaluate_js(f"sessionStorage.getItem('{JWT_KEY}')")
+                if jwt:
+                    _save_session(jwt, _cookies(win))
+                    if _probe():
+                        return
+                    log.warning("got JWT but API probe failed")
+            elif hidden and "sso.ecnu.edu.cn/login" in url:
                 raise NeedInteractive()
-            browser = await p.chromium.launch(headless=True)
-            ctx = await browser.new_context(storage_state=_session().get("state"), user_agent=UA)
-        else:
-            browser = None
-            ctx = await p.chromium.launch_persistent_context(
-                str(BROWSER_DIR), headless=False, user_agent=UA, viewport={"width": 1100, "height": 800}
-            )
-        try:
-            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            await page.goto(HOME)
-            deadline = time.monotonic() + (25 if headless else timeout_s)
-            nudge_after, last_url = 0.0, ""
-            while time.monotonic() < deadline:
-                try:
-                    url = page.url
-                    if url.startswith(HOST + "/jy-application-resourcemanage-ui/"):
-                        jwt = await page.evaluate(f"sessionStorage.getItem('{JWT_KEY}')")
-                        if jwt:
-                            _save_session(jwt, await ctx.storage_state())
-                            if await _probe():
-                                return
-                            log.warning("got JWT but API probe failed")
-                    elif headless and "sso.ecnu.edu.cn/login" in url:
-                        raise NeedInteractive()
-                    elif "sso-self.ecnu.edu.cn" in url:
-                        # SSO sometimes lands on its self-service portal instead of
-                        # following the service redirect, and stays on
-                        # /cas-success/?ticket=... Jumping away during the ticket exchange
-                        # logs the user out, so wait until the URL has sat still for a few
-                        # seconds, then open the platform again; SSO is signed in by then.
-                        if url != last_url:
-                            last_url, nudge_after = url, time.monotonic() + 4
-                        elif time.monotonic() > nudge_after:
-                            nudge_after = time.monotonic() + 30
-                            await page.goto(HOME)
-                except NeedInteractive:
-                    raise
-                except Exception:
-                    pass  # page navigating
-                if not ctx.pages:
-                    raise NotLoggedIn("登录窗口被关闭")
-                await asyncio.sleep(1)
-            raise NeedInteractive() if headless else NotLoggedIn("登录超时")
-        finally:
-            await ctx.close()
-            if browser:
-                await browser.close()
+            elif "sso-self.ecnu.edu.cn" in url:
+                # SSO sometimes lands on its self-service portal instead of following the
+                # service redirect, and stays on /cas-success/?ticket=... Jumping away
+                # during the ticket exchange logs the user out, so wait until the URL has
+                # sat still for a few seconds, then open the platform again.
+                if url != last_url:
+                    last_url, nudge_after = url, time.monotonic() + 4
+                elif time.monotonic() > nudge_after:
+                    nudge_after = time.monotonic() + 30
+                    win.load_url(HOME)
+            time.sleep(1)
+        raise NeedInteractive() if hidden else NotLoggedIn("登录超时")
+    finally:
+        if not closed.is_set():
+            win.destroy()
+
+
+def _cookies(win) -> list[dict]:
+    out = []
+    for jar in win.get_cookies():
+        for name, m in jar.items():
+            out.append({"name": name, "value": m.value, "domain": m["domain"] or "courses.ecnu.edu.cn",
+                        "path": m["path"] or "/"})
+    return out
+
+
+_refresh_lock = threading.Lock()
+_refreshed_at = 0.0
 
 
 def refresh() -> bool:
-    """Try to get a fresh JWT from the saved SSO session, without showing a window."""
-    try:
-        asyncio.run(login(headless=True))
-        return True
-    except Exception as e:
-        log.info("silent refresh failed: %r", e)
-        return False
+    """Try to get a fresh JWT from the saved SSO session, without showing a window.
+    Several API threads may hit an expired JWT at once; only one of them refreshes."""
+    global _refreshed_at
+    with _refresh_lock:
+        if time.monotonic() - _refreshed_at < 60:
+            return True
+        try:
+            login(hidden=True)
+            _refreshed_at = time.monotonic()
+            return True
+        except Exception as e:
+            log.info("silent refresh failed: %r", e)
+            return False
 
 
-def _save_session(jwt: str, state: dict) -> None:
-    state = {
-        "cookies": [c for c in state.get("cookies", []) if c["domain"].lstrip(".").endswith("ecnu.edu.cn")],
-        "origins": [],
-    }
-    SESSION_PATH.write_text(json.dumps({"jwt": jwt, "state": state}))
+def _save_session(jwt: str, cookies: list[dict]) -> None:
+    cookies = [c for c in cookies if c["domain"].lstrip(".").endswith("ecnu.edu.cn")]
+    SESSION_PATH.write_text(json.dumps({"jwt": jwt, "state": {"cookies": cookies}}))
     SESSION_PATH.chmod(0o600)
 
 
@@ -176,9 +182,9 @@ def _get(path: str, params: dict | None = None, _retry: bool = True, body: dict 
     return body
 
 
-async def _probe() -> bool:
+def _probe() -> bool:
     try:
-        await asyncio.to_thread(_get, "/v1/list/termYear", None, False)
+        _get("/v1/list/termYear", None, False)
         return True
     except (NotLoggedIn, PlatformError, httpx.HTTPError):
         return False

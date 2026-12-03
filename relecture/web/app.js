@@ -107,6 +107,7 @@ const STATUS = {
   new: "",
   queued: "排队中",
   audio: "下载音频",
+  model: "下载语音模型",
   transcribing: "转写中",
   done: "已完成",
   error: "失败",
@@ -115,9 +116,9 @@ const STATUS = {
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
   if (l.status === "done") return `<span class="state-done">已完成</span>`;
-  if (["queued", "audio", "transcribing"].includes(l.status)) {
+  if (["queued", "audio", "model", "transcribing"].includes(l.status)) {
     const p = l.status === "queued" || l.progress == null ? 0 : l.progress;
-    const pct = l.status === "queued" ? "" : ` ${Math.round(p * 100)}%`;
+    const pct = ["queued", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
     return `<span class="state-run">${STATUS[l.status]}${pct}<span class="bar"><i style="width:${p * 100}%"></i></span></span>`;
   }
   return l.has_video ? "" : `<span class="sub">没有回放</span>`;
@@ -181,7 +182,7 @@ async function viewCourse(id) {
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
 
   clearTimeout(pollTimer);
-  if (lessons.some((l) => ["queued", "audio", "transcribing"].includes(l.status))) {
+  if (lessons.some((l) => ["queued", "audio", "model", "transcribing"].includes(l.status))) {
     pollTimer = setTimeout(() => location.hash === `#/course/${id}` && viewCourse(id), 2000);
   } else {
     loadCourses().then(() => renderCourses(id));

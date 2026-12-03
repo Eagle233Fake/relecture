@@ -1,4 +1,8 @@
-"""Paths and user settings. Settings live in data/settings.json, never in the repo."""
+"""Paths and user settings.
+
+Everything Relecture keeps (database, login session, settings) lives in the user's
+application data folder, never next to the code. API keys go to the macOS Keychain.
+"""
 
 from __future__ import annotations
 
@@ -7,14 +11,13 @@ import os
 import threading
 from pathlib import Path
 
-DATA_DIR = Path(os.environ.get("RELECTURE_DATA", Path(__file__).resolve().parent.parent / "data"))
+DATA_DIR = Path(os.environ.get("RELECTURE_DATA") or Path.home() / "Library" / "Application Support" / "Relecture")
 AUDIO_DIR = DATA_DIR / "audio"
-BROWSER_DIR = DATA_DIR / "browser"
 DB_PATH = DATA_DIR / "relecture.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 SESSION_PATH = DATA_DIR / "ecnu-session.json"
 
-for d in (DATA_DIR, AUDIO_DIR, BROWSER_DIR):
+for d in (DATA_DIR, AUDIO_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 CHATECNU_BASE_URL = "https://chat.ecnu.edu.cn/open/api/v1"
@@ -35,12 +38,55 @@ SECRET_FIELDS = {("llm", "api_key"), ("asr", "api_key")}
 _lock = threading.Lock()
 
 
-def load() -> dict:
+KEYCHAIN_SERVICE = "Relecture"
+_secrets: dict[str, str] = {}  # read from the Keychain once per run
+
+
+def _secret(name: str) -> str:
+    if name not in _secrets:
+        try:
+            import keyring
+
+            _secrets[name] = keyring.get_password(KEYCHAIN_SERVICE, name) or ""
+        except Exception:
+            _secrets[name] = ""
+    return _secrets[name]
+
+
+def _set_secret(name: str, value: str) -> None:
+    import keyring
+
+    keyring.set_password(KEYCHAIN_SERVICE, name, value)
+    _secrets[name] = value
+
+
+def _read_file() -> dict:
     data = json.loads(SETTINGS_PATH.read_text()) if SETTINGS_PATH.exists() else {}
+    # Older versions kept keys in this file; move them to the Keychain.
+    moved = False
+    for section, key in SECRET_FIELDS:
+        value = data.get(section, {}).pop(key, None)
+        if value:
+            _set_secret(f"{section}.{key}", value)
+            moved = True
+    if moved:
+        _write_file(data)
+    return data
+
+
+def _write_file(data: dict) -> None:
+    SETTINGS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    os.chmod(SETTINGS_PATH, 0o600)
+
+
+def load() -> dict:
+    data = _read_file()
     merged = json.loads(json.dumps(DEFAULTS))
     for section, values in data.items():
         if section in merged and isinstance(values, dict):
             merged[section].update(values)
+    for section, key in SECRET_FIELDS:
+        merged[section][key] = _secret(f"{section}.{key}")
     # Environment variables win, so a key can stay out of settings.json entirely.
     if os.environ.get("RELECTURE_LLM_API_KEY"):
         merged["llm"]["api_key"] = os.environ["RELECTURE_LLM_API_KEY"]
@@ -52,7 +98,7 @@ def load() -> dict:
 def save(patch: dict) -> dict:
     """Merge a partial update. An empty secret field means "keep the old one"."""
     with _lock:
-        current = json.loads(SETTINGS_PATH.read_text()) if SETTINGS_PATH.exists() else {}
+        current = _read_file()
         for section, values in patch.items():
             if section not in DEFAULTS or not isinstance(values, dict):
                 continue
@@ -60,11 +106,12 @@ def save(patch: dict) -> dict:
             for key, value in values.items():
                 if key not in DEFAULTS[section]:
                     continue
-                if (section, key) in SECRET_FIELDS and not value:
+                if (section, key) in SECRET_FIELDS:
+                    if value:  # empty means "keep the old one"
+                        _set_secret(f"{section}.{key}", value)
                     continue
                 target[key] = value
-        SETTINGS_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=2))
-        os.chmod(SETTINGS_PATH, 0o600)
+        _write_file(current)
     return load()
 
 

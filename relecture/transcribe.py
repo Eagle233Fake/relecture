@@ -34,8 +34,44 @@ def transcribe(audio: Path, settings: dict, prompt: str, on_progress: Progress) 
     return _local(audio, asr["local_model"], prompt, on_progress)
 
 
+# ---------- local model files ----------
+#
+# The Whisper model (~1.6 GB) is downloaded once from Hugging Face. huggingface.co is often
+# unreachable from mainland China, so fall back to the hf-mirror.com mirror.
+
+MIRROR = "https://hf-mirror.com"
+
+
+def _model_path(repo: str) -> str | None:
+    from huggingface_hub import snapshot_download
+
+    try:
+        return snapshot_download(repo, local_files_only=True)
+    except Exception:
+        return None
+
+
+def model_ready(settings: dict) -> bool:
+    return _model_path(settings["asr"]["local_model"]) is not None
+
+
+def download_model(settings: dict) -> None:
+    import httpx
+    from huggingface_hub import snapshot_download
+
+    try:
+        httpx.head("https://huggingface.co", timeout=5)
+        endpoint = None
+    except httpx.HTTPError:
+        endpoint = MIRROR
+    snapshot_download(settings["asr"]["local_model"], endpoint=endpoint)
+
+
 def _local(audio: Path, model: str, prompt: str, on_progress: Progress) -> list[dict]:
     import mlx_whisper  # noqa: F401  (heavy import, only when used)
+
+    # A local path keeps mlx-whisper from contacting Hugging Face on every run.
+    model = _model_path(model) or model
 
     module = sys.modules["mlx_whisper.transcribe"]
 

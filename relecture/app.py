@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from . import config, db, ecnu, jobs, llm
 
-WEB = Path(__file__).resolve().parent.parent / "web"
+WEB = Path(__file__).resolve().parent / "web"
 
 app = FastAPI(title="Relecture")
 
@@ -55,7 +55,7 @@ async def login():
     global _login_task
     if _login_task and not _login_task.done():
         return {"started": False}
-    _login_task = asyncio.create_task(ecnu.login())
+    _login_task = asyncio.create_task(asyncio.to_thread(ecnu.login))
     return {"started": True}
 
 

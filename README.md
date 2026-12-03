@@ -2,38 +2,46 @@
 
 把课程回放拉到本地，转成带时间戳的文字稿。之后会加上总结和复习。
 
-目前支持华东师范大学课程平台（courses.ecnu.edu.cn）。转写默认在本机运行，不上传录音。
+目前支持华东师范大学课程平台（courses.ecnu.edu.cn）。平台已经做好转写的课直接导入；没有的在本机转写，录音不上传。
 
-## 运行
+## 安装
 
-需要 macOS（Apple Silicon）和 [uv](https://docs.astral.sh/uv/)。
+需要 Apple 芯片（M1 及以后）的 Mac，macOS 13.5 或更高版本。
 
-```bash
-uv sync --extra local-asr
-uv run playwright install chromium
-uv run relecture
-```
-
-打开 http://127.0.0.1:8321 。
+1. 下载 `Relecture-x.y.z.dmg`，打开后把 Relecture 拖进“应用程序”。
+2. 第一次打开时，macOS 会提示“无法验证开发者”。在“应用程序”里**右键点 Relecture，选“打开”**，再点一次“打开”。之后双击就能打开。
 
 第一次使用：
 
-1. 点“登录”，在弹出的浏览器窗口里登录学校账号，登录完成后窗口会自动关闭。
+1. 点“登录”，在弹出的窗口里登录学校账号。
 2. 点“同步课程”。
-3. 进入一门课，选几节点“转写”。
+3. 进入一门课，点“导入”或“转写”。第一次在本机转写时会先下载约 1.6 GB 的语音模型。
 
 ## 设置
 
-- **转写**：默认用本机的 Whisper（`whisper-large-v3-turbo`，第一次运行会下载约 1.6 GB 的模型）。也可以改用任意 OpenAI 兼容的 `/audio/transcriptions` 接口。
+- **转写**：默认用本机的 Whisper（`whisper-large-v3-turbo`）。也可以改用任意 OpenAI 兼容的 `/audio/transcriptions` 接口。
 - **大模型**：用于后续的总结和复习。默认填好了 [ChatECNU](https://developer.ecnu.edu.cn/vitepress/llm/) 的地址，填上自己的令牌就能用；也可以换成任意 OpenAI 兼容服务。
 
-Key 保存在本地的 `data/settings.json`，也可以用环境变量 `RELECTURE_LLM_API_KEY`、`RELECTURE_ASR_API_KEY` 提供。
+Key 保存在系统钥匙串里。
 
 ## 数据
 
-所有数据都在 `data/` 目录：登录状态、音频、转写稿、设置。这个目录不会进 git。
+数据都在 `~/Library/Application Support/Relecture`：课程列表、文字稿、设置、登录状态。转写完成后音频会删掉。删除这个文件夹就清空了所有记录。
 
 课程录像的版权归学校和授课老师所有，请只用于个人学习。
+
+## 开发
+
+需要 [uv](https://docs.astral.sh/uv/)。
+
+```bash
+uv sync
+uv run relecture             # 打开应用窗口
+uv run relecture --server    # 只启动服务，在浏览器里打开 http://127.0.0.1:8321（登录要在应用窗口里完成）
+./packaging/build-mac.sh     # 打包成 dist/Relecture.app 和 .dmg
+```
+
+环境变量 `RELECTURE_DATA` 可以换数据目录。
 
 ## License
 

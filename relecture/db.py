@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     begin_time  TEXT,
     end_time    TEXT,
     has_video   INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | transcribing | done | error
+    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | model | transcribing | done | error
     progress    REAL,
     error       TEXT,
     audio_path  TEXT,
@@ -146,7 +146,7 @@ def reset_stuck() -> None:
     """Jobs interrupted by a restart go back to the queue."""
     with tx() as c:
         c.execute(
-            "UPDATE lessons SET status='queued', progress=NULL WHERE status IN ('audio','transcribing')"
+            "UPDATE lessons SET status='queued', progress=NULL WHERE status IN ('audio','model','transcribing')"
         )
         # Platform imports run in memory; ones cut off by a restart go back to new.
         c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1")
