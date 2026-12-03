@@ -23,6 +23,10 @@ log = logging.getLogger("relecture.jobs")
 
 LOOKAHEAD = 2
 
+# How long our own transcription of one lecture takes, for time estimates. Starts from a
+# measured M4 Pro figure (about 9 minutes) and is replaced by each lecture we finish.
+_lecture_seconds = 540.0
+
 _wake_download = threading.Event()
 _wake_transcribe = threading.Event()
 _imports = ThreadPoolExecutor(4, thread_name_prefix="relecture-import")
@@ -109,7 +113,7 @@ def _download(lesson_id: int) -> None:
             return
         audio = config.AUDIO_DIR / f"{lesson_id}.m4a"
         if not audio.exists():
-            db.set_lesson(lesson_id, status="audio", progress=0)
+            db.set_lesson(lesson_id, status="audio", progress=0, stage_started=time.time())
             views = ecnu.video_urls(lesson_id)
             if not views:
                 raise RuntimeError("这节课没有回放")
@@ -165,7 +169,7 @@ def _transcribe(lesson_id: int) -> None:
         if settings["asr"]["mode"] == "local" and not transcribe.model_ready(settings):
             db.set_lesson(lesson_id, status="model", progress=None)
             transcribe.download_model(settings)
-        db.set_lesson(lesson_id, status="transcribing", progress=0)
+        db.set_lesson(lesson_id, status="transcribing", progress=0, stage_started=time.time())
         # Signal the downloader now: this lesson no longer counts as waiting.
         _wake_download.set()
 
@@ -183,7 +187,10 @@ def _transcribe(lesson_id: int) -> None:
                 last_t[0], last_t[1] = p, now
                 db.set_lesson(lesson_id, progress=round(p, 3))
 
+        started = time.time()
         segments = transcribe.transcribe(audio, settings, prompt, on_asr)
+        global _lecture_seconds
+        _lecture_seconds = time.time() - started
         summary, mindmap = ecnu.platform_summary(lesson_id)
         db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
                       summary=summary, mindmap=mindmap, audio_path=None)
@@ -195,3 +202,30 @@ def _transcribe(lesson_id: int) -> None:
     except Exception as e:
         log.exception("transcribe %s failed", lesson_id)
         db.set_lesson(lesson_id, status="error", error=str(e)[:500])
+
+
+# ---------- time estimates ----------
+
+MIN_PROGRESS = 0.03  # below this the rate is still noise
+
+
+def remaining(lesson: dict) -> float | None:
+    """Seconds left in the lesson's current download or transcription, from its rate so far."""
+    p, started = lesson.get("progress"), lesson.get("stage_started")
+    if lesson["status"] not in ("audio", "transcribing") or not started or not p or p < MIN_PROGRESS:
+        return None
+    return (time.time() - started) / p * (1 - p)
+
+
+def queue_estimate() -> dict:
+    """Lectures still to transcribe ourselves and roughly how long until all are done.
+    Transcription is the slow lane; downloads overlap with it, so only it is counted."""
+    lessons = db.active()
+    total = 0.0
+    for l in lessons:
+        if l["status"] == "transcribing":
+            left = remaining(l)
+            total += left if left is not None else _lecture_seconds * (1 - (l["progress"] or 0))
+        else:
+            total += _lecture_seconds
+    return {"lessons": len(lessons), "seconds": round(total)}

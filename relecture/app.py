@@ -86,7 +86,16 @@ def courses():
 
 @app.get("/api/courses/{course_id}/lessons")
 def lessons(course_id: int):
-    return db.lessons(course_id)
+    out = db.lessons(course_id)
+    for l in out:
+        left = jobs.remaining(l)
+        l["remaining"] = round(left) if left is not None else None
+    return out
+
+
+@app.get("/api/queue")
+def queue():
+    return jobs.queue_estimate()
 
 
 @app.get("/api/lessons/{lesson_id}")

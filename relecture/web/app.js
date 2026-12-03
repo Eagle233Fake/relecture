@@ -62,6 +62,18 @@ async function loadSession() {
   }
 }
 
+// Header: how many lectures are left to transcribe and roughly how long that takes.
+async function loadQueue() {
+  let q = { lessons: 0 };
+  try {
+    q = await api("/queue");
+  } catch {}
+  const el = $("#queue");
+  el.hidden = !q.lessons;
+  if (q.lessons) el.textContent = `还有 ${q.lessons} 节待转写，${fmtLeft(q.seconds)}`;
+  setTimeout(loadQueue, q.lessons ? 5000 : 15000);
+}
+
 async function syncCourses() {
   const btn = $("#sync");
   btn.disabled = true;
@@ -114,6 +126,13 @@ const STATUS = {
   error: "失败",
 };
 
+// "约 8 分钟", "约 1 小时 20 分钟"
+function fmtLeft(sec) {
+  const m = Math.max(1, Math.round(sec / 60));
+  if (m < 60) return `约 ${m} 分钟`;
+  return `约 ${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分钟` : ""}`;
+}
+
 const RUNNING = ["queued", "audio", "downloaded", "model", "transcribing"];
 
 function statusCell(l) {
@@ -122,7 +141,8 @@ function statusCell(l) {
   if (RUNNING.includes(l.status)) {
     const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
     const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
-    return `<span class="state-run">${STATUS[l.status]}${pct}<span class="bar"><i style="width:${p * 100}%"></i></span></span>`;
+    const left = l.remaining != null ? `，还剩${fmtLeft(l.remaining)}` : "";
+    return `<span class="state-run">${STATUS[l.status]}${pct}${left}<span class="bar"><i style="width:${p * 100}%"></i></span></span>`;
   }
   return l.has_video ? "" : `<span class="sub">没有回放</span>`;
 }
@@ -368,4 +388,5 @@ window.addEventListener("hashchange", route);
   await loadCourses();
   await loadSession();
   route();
+  loadQueue();
 })();
