@@ -218,7 +218,10 @@ def _transcribe(lesson_id: int) -> None:
 
         started = time.time()
         source, offset, window = audio, 0.0, None
-        if settings["asr"].get("trim_to_class"):
+        trim = lesson["course_trim"]  # set on the course page; otherwise the global setting
+        if trim is None:
+            trim = settings["asr"].get("trim_to_class")
+        if trim:
             window = class_window(lesson, media.duration(audio))
             if window:
                 offset = window[0]

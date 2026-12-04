@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS courses (
     name        TEXT NOT NULL,
     teachers    TEXT,
     term        TEXT,
+    trim        INTEGER,                  -- transcribe only class time; NULL = follow settings
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS lessons (
@@ -66,6 +67,8 @@ def _migrate(c: sqlite3.Connection) -> None:
                       ("span_start", "REAL"), ("span_end", "REAL")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
+    if "trim" not in {r[1] for r in c.execute("PRAGMA table_info(courses)")}:
+        c.execute("ALTER TABLE courses ADD COLUMN trim INTEGER")
     c.commit()
 
 
@@ -114,6 +117,11 @@ def set_lesson(lesson_id: int, **fields) -> None:
         )
 
 
+def set_course_trim(course_id: int, trim: bool) -> None:
+    with tx() as c:
+        c.execute("UPDATE courses SET trim=? WHERE id=?", (int(trim), course_id))
+
+
 def courses() -> list[dict]:
     rows = conn().execute(
         """SELECT c.*, COUNT(l.id) AS lessons,
@@ -136,7 +144,7 @@ def lessons(course_id: int) -> list[dict]:
 
 def lesson(lesson_id: int) -> dict | None:
     r = conn().execute(
-        """SELECT l.*, c.name AS course_name FROM lessons l
+        """SELECT l.*, c.name AS course_name, c.trim AS course_trim FROM lessons l
            JOIN courses c ON c.id=l.course_id WHERE l.id=?""",
         (lesson_id,),
     ).fetchone()

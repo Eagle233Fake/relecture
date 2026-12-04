@@ -101,6 +101,11 @@ main { padding: 28px 40px 80px; }
 h1 { font-size: 20px; font-weight: 600; margin: 0 0 2px; }
 .sub { color: var(--muted); margin: 0 0 20px; }
 .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+.notice { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; padding: 8px 12px; background: var(--hover); border-radius: var(--radius); font-size: 13px; }
+.notice span { margin-right: auto; }
+.notice[hidden] { display: none; }
+.toolbar .check { margin-left: auto; white-space: nowrap; display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+.toolbar .check input { width: auto; margin: 0; }
 .empty { color: var(--muted); padding: 48px 0; }
 
 /* ---------- lesson table ---------- */

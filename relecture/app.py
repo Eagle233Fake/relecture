@@ -81,7 +81,21 @@ def sync():
 
 @app.get("/api/courses")
 def courses():
-    return db.courses()
+    default = bool(config.load()["asr"].get("trim_to_class"))
+    out = db.courses()
+    for c in out:
+        c["trim"] = default if c["trim"] is None else bool(c["trim"])
+    return out
+
+
+class CourseOptions(BaseModel):
+    trim: bool
+
+
+@app.put("/api/courses/{course_id}")
+def update_course(course_id: int, body: CourseOptions):
+    db.set_course_trim(course_id, body.trim)
+    return {"ok": True}
 
 
 @app.get("/api/courses/{course_id}/lessons")

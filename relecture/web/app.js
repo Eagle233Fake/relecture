@@ -201,7 +201,9 @@ async function viewCourse(id) {
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
       <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${ready.length}）</button>
+      <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
+    <div class="notice" id="redo" hidden></div>
     <table>
       <thead><tr><th></th><th>上课时间</th><th>状态</th><th></th></tr></thead>
       <tbody>${lessons
@@ -217,6 +219,20 @@ async function viewCourse(id) {
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue([+b.dataset.go], id)));
   $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = () => queue([+b.dataset.local], id, true)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
+  $("#trim").onchange = async (e) => {
+    const trim = e.target.checked;
+    await api(`/courses/${id}`, { method: "PUT", body: { trim } });
+    if (course) course.trim = trim;
+    // Lessons we transcribed the other way (or before the span was recorded).
+    const stale = lessons.filter((l) => l.status === "done" && l.source === "local" && (l.span_end != null) !== trim);
+    const bar = $("#redo");
+    if (!stale.length) return (bar.hidden = true);
+    bar.hidden = false;
+    bar.innerHTML = `<span>${stale.length} 节课是按之前的设置转写的，要重新转写吗？</span>
+      <button class="ghost" id="redo-yes">重新转写</button><button class="ghost" id="redo-no">不用</button>`;
+    $("#redo-yes").onclick = () => queue(stale.map((l) => l.id), id, true);
+    $("#redo-no").onclick = () => (bar.hidden = true);
+  };
 
   if (!refreshed.has(id) && session.logged_in) {
     refreshed.add(id);
