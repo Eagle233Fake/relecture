@@ -191,8 +191,26 @@ function actions(l) {
   return `${view}<button class="ghost" data-go="${l.id}" ${off(idle && l.platform_text && !(done && from === "platform"))}>导入</button><button class="ghost" data-local="${l.id}" ${off(idle && !(done && from === "local"))}>本机转写</button>`;
 }
 
+let introChecked = false;
+
+async function maybeShowIntro() {
+  if (introChecked) return;
+  introChecked = true;
+  const s = await api("/settings");
+  if (!s.ui?.seen_intro) $("#intro").showModal();
+}
+
+$("#intro-link").onclick = (e) => {
+  e.preventDefault();
+  $("#intro").showModal();
+};
+$("#intro").addEventListener("close", () => {
+  api("/settings", { method: "PUT", body: { ui: { seen_intro: true } } }).catch(() => {});
+});
+
 async function viewCourse(id) {
   renderCourses(id);
+  maybeShowIntro().catch(() => {});
   const course = courses.find((c) => c.id === id);
   const lessons = await api(`/courses/${id}/lessons`);
   const ready = lessons.filter((l) => l.has_video && ["new", "error"].includes(l.status));

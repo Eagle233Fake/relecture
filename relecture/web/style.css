@@ -184,3 +184,14 @@ form.settings h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 @media (prefers-reduced-motion: reduce) {
   .bar i { transition: none; }
 }
+
+dialog#intro {
+  max-width: 520px; padding: 24px 28px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--paper); color: var(--ink); line-height: 1.7;
+}
+dialog#intro::backdrop { background: rgb(0 0 0 / 0.3); }
+dialog#intro h2 { margin: 0 0 8px; font-size: 18px; }
+dialog#intro p { margin: 0 0 12px; }
+dialog#intro dt { font-weight: 600; margin-top: 12px; }
+dialog#intro dd { margin: 2px 0 0; color: var(--muted); }
+dialog#intro form { margin-top: 20px; text-align: right; }
