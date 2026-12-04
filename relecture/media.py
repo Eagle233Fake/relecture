@@ -1,15 +1,33 @@
-"""Audio extraction with the ffmpeg binary bundled by imageio-ffmpeg."""
+"""Audio work with Homebrew's ffmpeg."""
 
 from __future__ import annotations
 
+import functools
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Callable
 
-import imageio_ffmpeg
+# An app opened from Finder doesn't get the shell's PATH, so look where Homebrew installs
+# first (Apple Silicon, then Intel).
+BREW_BIN = ("/opt/homebrew/bin", "/usr/local/bin")
 
-FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+
+def brew_tool(name: str, formula: str) -> str:
+    """Path of a command-line tool installed with Homebrew."""
+    for d in BREW_BIN:
+        if (Path(d) / name).exists():
+            return str(Path(d) / name)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise RuntimeError(f"没有找到 {name}，请在终端运行 brew install {formula}")
+
+
+@functools.cache
+def _ffmpeg() -> str:
+    return brew_tool("ffmpeg", "ffmpeg")
 
 
 def extract_audio(src: str, dest: Path, duration: float | None = None,
@@ -19,7 +37,7 @@ def extract_audio(src: str, dest: Path, duration: float | None = None,
     ffmpeg reads the remote MP4 over HTTP, so the full video never lands on disk.
     """
     tmp = dest.with_suffix(".part.m4a")
-    cmd = [FFMPEG, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1"]
+    cmd = [_ffmpeg(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1"]
     if src.startswith("http"):
         cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]
     cmd += ["-i", src, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "48k", str(tmp)]
@@ -41,7 +59,7 @@ def extract_audio(src: str, dest: Path, duration: float | None = None,
 def loudness(url: str, at: float, seconds: int = 20) -> float:
     """Mean volume in dB of a short clip. Silent tracks come back around -91 dB."""
     out = subprocess.run(
-        [FFMPEG, "-hide_banner", "-nostdin", "-ss", str(int(at)), "-t", str(seconds), "-i", url,
+        [_ffmpeg(), "-hide_banner", "-nostdin", "-ss", str(int(at)), "-t", str(seconds), "-i", url,
          "-vn", "-af", "volumedetect", "-f", "null", "-"],
         capture_output=True, text=True, timeout=120,
     ).stderr
@@ -118,7 +136,7 @@ def download(url: str, dest: Path, connections: int = 12,
 def copy_audio(video: Path, dest: Path) -> Path:
     """Copy the audio track out of a local video without re-encoding."""
     tmp = dest.with_suffix(".part.m4a")
-    r = subprocess.run([FFMPEG, "-y", "-nostdin", "-loglevel", "error", "-i", str(video),
+    r = subprocess.run([_ffmpeg(), "-y", "-nostdin", "-loglevel", "error", "-i", str(video),
                         "-vn", "-c:a", "copy", str(tmp)], capture_output=True, text=True)
     if r.returncode != 0:
         tmp.unlink(missing_ok=True)
@@ -131,7 +149,7 @@ def duration(src: Path) -> float:
     """Length of a media file in seconds, read from ffmpeg's header dump."""
     import re
 
-    r = subprocess.run([FFMPEG, "-nostdin", "-i", str(src)], capture_output=True, text=True)
+    r = subprocess.run([_ffmpeg(), "-nostdin", "-i", str(src)], capture_output=True, text=True)
     m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
     if not m:
         raise RuntimeError(f"读不出音频时长：{src.name}")
@@ -141,24 +159,16 @@ def duration(src: Path) -> float:
 
 def cut(src: Path, dest: Path, start: float, end: float) -> Path:
     """Copy [start, end) seconds of an audio file without re-encoding."""
-    subprocess.run([FFMPEG, "-y", "-nostdin", "-loglevel", "error", "-ss", f"{start:.2f}", "-to", f"{end:.2f}",
+    subprocess.run([_ffmpeg(), "-y", "-nostdin", "-loglevel", "error", "-ss", f"{start:.2f}", "-to", f"{end:.2f}",
                     "-i", str(src), "-c", "copy", str(dest)], check=True, capture_output=True)
     return dest
 
 
-def load_pcm(src: Path):
-    """Decode to 16 kHz mono float32, the format Whisper expects.
-
-    mlx-whisper shells out to an `ffmpeg` on PATH; decoding here lets us use the bundled one.
-    """
-    import numpy as np
-
-    out = subprocess.run(
-        [FFMPEG, "-nostdin", "-loglevel", "error", "-i", str(src), "-f", "s16le",
-         "-ac", "1", "-ar", "16000", "-"],
-        capture_output=True, check=True,
-    ).stdout
-    return np.frombuffer(out, np.int16).astype(np.float32) / 32768.0
+def to_wav(src: Path, dest: Path) -> Path:
+    """Decode to 16 kHz mono 16-bit WAV, the input whisper.cpp reads."""
+    subprocess.run([_ffmpeg(), "-y", "-nostdin", "-loglevel", "error", "-i", str(src), "-ac", "1", "-ar", "16000",
+                    "-c:a", "pcm_s16le", str(dest)], check=True, capture_output=True)
+    return dest
 
 
 def split(src: Path, seconds: int = 600) -> list[tuple[float, Path]]:
@@ -168,7 +178,7 @@ def split(src: Path, seconds: int = 600) -> list[tuple[float, Path]]:
     for old in out_dir.glob("*.m4a"):
         old.unlink()
     subprocess.run(
-        [FFMPEG, "-y", "-nostdin", "-loglevel", "error", "-i", str(src), "-f", "segment",
+        [_ffmpeg(), "-y", "-nostdin", "-loglevel", "error", "-i", str(src), "-f", "segment",
          "-segment_time", str(seconds), "-c", "copy", str(out_dir / "%03d.m4a")],
         check=True,
     )

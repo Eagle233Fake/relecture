@@ -4,7 +4,7 @@ Three lanes:
 - imports: lessons the platform already transcribed; a few API calls, run in parallel.
 - downloads: video -> audio for lessons we transcribe ourselves, one at a time
   (the download already uses 12 connections).
-- transcription: Whisper on the GPU, one at a time.
+- transcription: whisper.cpp on the GPU, one at a time.
 
 Downloads run ahead of transcription, so the next lecture's audio is ready when the
 current one finishes; at most LOOKAHEAD lectures wait on disk.

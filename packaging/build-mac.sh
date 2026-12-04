@@ -9,17 +9,11 @@ uv run pyinstaller --noconfirm --clean --windowed \
   --osx-bundle-identifier io.github.eagle233fake.relecture \
   --target-architecture arm64 \
   --add-data relecture/web:relecture/web \
-  --collect-all mlx \
-  --collect-all mlx_whisper \
-  --collect-data imageio_ffmpeg \
-  --collect-binaries imageio_ffmpeg \
   --collect-submodules webview \
   --collect-submodules uvicorn \
   --hidden-import keyring.backends.macOS \
-  --hidden-import tiktoken_ext.openai_public \
   --exclude-module playwright \
   --exclude-module torch \
-  --exclude-module mlx_whisper.torch_whisper \
   packaging/launcher.py
 
 # Version shown in Finder's Get Info.

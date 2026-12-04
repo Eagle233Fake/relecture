@@ -30,7 +30,7 @@ DEFAULTS: dict = {
     },
     "asr": {
         "mode": "local",  # local | api
-        "local_model": "mlx-community/whisper-large-v3-turbo",
+        "local_model": "large-v3-turbo",
         "base_url": "",
         "api_key": "",
         "model": "whisper-1",
@@ -93,6 +93,10 @@ def load() -> dict:
     for section, values in data.items():
         if section in merged and isinstance(values, dict):
             merged[section].update(values)
+    # Before 0.4 the local model was a Hugging Face repo for mlx-whisper.
+    local = merged["asr"]["local_model"]
+    if "/" in local:
+        merged["asr"]["local_model"] = local.rsplit("/", 1)[-1].removeprefix("whisper-")
     for section, key in SECRET_FIELDS:
         merged[section][key] = _secret(f"{section}.{key}")
     # Environment variables win, so a key can stay out of settings.json entirely.
