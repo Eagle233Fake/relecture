@@ -2,6 +2,7 @@
 
     uv run python scripts/eval_points.py polish NAME   # polish every transcript (saved to the database)
     uv run python scripts/eval_points.py polished NAME # rejected lines and a sample of changes
+    uv run python scripts/eval_points.py recheck NAME  # apply the current line check to saved rejections
     uv run python scripts/eval_points.py run NAME      # extract points for every transcribed lesson
     uv run python scripts/eval_points.py review NAME   # each point with the transcript around it
     uv run python scripts/eval_points.py misses NAME   # keyword hits with no point nearby
@@ -92,6 +93,30 @@ def polished(name: str, sample: str = "40") -> None:
         print(f"CHANGED {lid}\n  原：{a}\n  改：{b}")
 
 
+def recheck(name: str) -> None:
+    """Re-judge lines a polish run rejected with the current check, without calling the model."""
+    results = _load(name)
+    accepted = still = 0
+    for lid, r in results.items():
+        keep = []
+        l = db.lesson(lid)
+        polished = l["polished"]
+        for x in r.get("rejected_lines") or []:
+            if polished and llm._plausible(x["old"], x["new"]):
+                polished[x["i"]] = {**polished[x["i"]], "text": x["new"]}
+                accepted += 1
+                print(f"OK  {lid}#{x['i']}  {x['old']}  ->  {x['new']}")
+            else:
+                keep.append(x)
+                still += 1
+                print(f"NO  {lid}#{x['i']}  {x['old']}  ->  {x['new']}")
+        if polished and len(keep) != len(r.get("rejected_lines") or []):
+            db.set_lesson(lid, polished=polished)
+        r["rejected_lines"], r["rejected"] = keep, len(keep)
+    (OUT / f"{name}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    print(f"\naccepted {accepted}, still rejected {still}")
+
+
 def run(name: str) -> None:
     settings = config.load()
     settings["llm"]["kinds"] = list(llm.KINDS)
@@ -179,5 +204,5 @@ def compare(a: str, b: str) -> None:
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
-    {"polish": polish, "polished": polished, "run": run, "review": review, "misses": misses,
+    {"polish": polish, "polished": polished, "recheck": recheck, "run": run, "review": review, "misses": misses,
      "compare": compare}[cmd](*args)

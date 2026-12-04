@@ -213,14 +213,27 @@ def _glossary(keywords: list[str]) -> str:
     return f"这节课幻灯片上出现的词（可以用来改正专有名词）：{'、'.join(words)}\n" if words else ""
 
 
+def _syllables(text: str) -> list[str]:
+    from pypinyin import lazy_pinyin
+
+    return lazy_pinyin(text, errors="ignore")  # Chinese characters only, tone dropped
+
+
 def _plausible(old: str, new: str) -> bool:
-    """Reject a rewrite that kept too little of the line or grew it far beyond the original."""
+    """Reject a rewrite that is no longer the same sentence. Recognition errors keep the sound
+    and change the characters ("法院未由至答辩局" for 百年未有之大变局), so a line that
+    shares few characters still passes when it reads aloud mostly the same."""
+    from difflib import SequenceMatcher
+
     if not new:
         return False
     if len(new) > len(old) * 1.6 + 10:
         return False
     common = sum(1 for ch in set(new) if ch in old)
-    return common >= max(1, len(set(new)) * 0.4)
+    if common >= max(1, len(set(new)) * 0.4):
+        return True
+    a, b = _syllables(old), _syllables(new)
+    return bool(a and b) and SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.5
 
 
 def polish(settings: dict, course: str, segments: list[dict], keywords: list[str],
