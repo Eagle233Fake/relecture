@@ -219,67 +219,97 @@ def _syllables(text: str) -> list[str]:
     return lazy_pinyin(text, errors="ignore")  # Chinese characters only, tone dropped
 
 
-def _plausible(old: str, new: str) -> bool:
-    """Reject a rewrite that is no longer the same sentence. Recognition errors keep the sound
-    and change the characters ("法院未由至答辩局" for 百年未有之大变局), so a line that
-    shares few characters still passes when it reads aloud mostly the same."""
+def _sim(old: str, new: str, old_syl: list[str], new_syl: list[str]) -> float:
+    """How alike two lines sound. Recognition errors keep the sound and change the
+    characters ("法院未由至答辩局" for 百年未有之大变局), so lines are compared by pinyin;
+    lines without Chinese fall back to their characters."""
     from difflib import SequenceMatcher
 
-    if not new:
-        return False
     if len(new) > len(old) * 1.6 + 10:
-        return False
-    common = sum(1 for ch in set(new) if ch in old)
-    if common >= max(1, len(set(new)) * 0.4):
-        return True
-    a, b = _syllables(old), _syllables(new)
-    return bool(a and b) and SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.5
+        return 0.0
+    if old_syl and new_syl:
+        return SequenceMatcher(None, old_syl, new_syl, autojunk=False).ratio()
+    return SequenceMatcher(None, old, new, autojunk=False).ratio()
+
+
+MIN_SIM = 0.5  # below this a corrected line is a different sentence, not a fix
+
+
+def _align(src: list[str], out: list[str]) -> list[str | None]:
+    """Match the model's output lines to the source lines in order, by sound.
+
+    The model sometimes drops or merges a line and then numbers everything after it one
+    off, so its line numbers can't be trusted: "这个人呢最早是学什么的呢？" came back as the
+    next line, "他是学动物学的". Aligning like a diff puts each output line back on the
+    line it corrects; output that sounds like no source line is dropped. Returns, for each
+    source line, its correction or None."""
+    n, m = len(src), len(out)
+    ss, os_ = [_syllables(t) for t in src], [_syllables(t) for t in out]
+    gain = [[_sim(src[i], out[j], ss[i], os_[j]) - MIN_SIM for j in range(m)] for i in range(n)]
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            best[i][j] = max(best[i - 1][j], best[i][j - 1], best[i - 1][j - 1] + max(gain[i - 1][j - 1], -1))
+    result: list[str | None] = [None] * n
+    i, j = n, m
+    while i and j:
+        g = gain[i - 1][j - 1]
+        if g >= 0 and best[i][j] == best[i - 1][j - 1] + g:
+            result[i - 1] = out[j - 1]
+            i, j = i - 1, j - 1
+        elif best[i][j] == best[i - 1][j]:
+            i -= 1
+        else:
+            j -= 1
+    return result
 
 
 def polish(settings: dict, course: str, segments: list[dict], keywords: list[str],
            workers: int = 2) -> tuple[list[dict], dict]:
-    """A copy of `segments` with corrected text, and stats: lines kept, changed, rejected, usage."""
+    """A copy of `segments` with corrected text, and stats: lines changed, kept (no usable
+    correction), output lines dropped, usage."""
     from concurrent.futures import ThreadPoolExecutor
 
     glossary = _glossary(keywords)
     chunks = [list(range(i, min(i + CHUNK_LINES, len(segments)))) for i in range(0, len(segments), CHUNK_LINES)]
     c = client(settings)
 
-    def one(ids: list[int]) -> tuple[dict[int, str], dict]:
+    def one(ids: list[int]) -> tuple[dict[int, str], list[str], dict]:
         lines = "\n".join(f"{i}|{segments[i]['text']}" for i in ids)
         r = c.chat.completions.create(
             model=settings["llm"]["model"],
             messages=[{"role": "user", "content": POLISH_PROMPT.format(course=course, glossary=glossary, lines=lines)}],
             temperature=0.1,
         )
-        out = {}
+        out = []
         for line in (r.choices[0].message.content or "").splitlines():
-            m = re.match(r"\s*(\d+)\s*[|｜]\s*(.*)$", line)
-            if m and int(m.group(1)) in ids:
-                out[int(m.group(1))] = m.group(2).strip()
-        return out, (r.usage.model_dump() if r.usage else {})
+            m = re.match(r"\s*\d+\s*[|｜]\s*(.*)$", line)
+            if m and m.group(1).strip():
+                out.append(m.group(1).strip())
+        src = [segments[i]["text"] for i in ids]
+        matched = _align(src, out)
+        used = set(t for t in matched if t is not None)
+        dropped = [t for t in out if t not in used]
+        return {i: t for i, t in zip(ids, matched) if t is not None}, dropped, (r.usage.model_dump() if r.usage else {})
 
     fixed: dict[int, str] = {}
+    dropped: list[str] = []
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     with ThreadPoolExecutor(workers) as pool:
-        for out, u in pool.map(one, chunks):
+        for out, d, u in pool.map(one, chunks):
             fixed.update(out)
+            dropped += d
             for k in usage:
                 usage[k] += u.get(k) or 0
 
-    result, stats = [], {"lines": len(segments), "changed": 0, "missing": 0, "rejected": 0, "usage": usage}
-    rejected = []
+    result, stats = [], {"lines": len(segments), "changed": 0, "kept": 0, "dropped": len(dropped), "usage": usage}
     for i, s in enumerate(segments):
         new = fixed.get(i)
         if new is None:
-            stats["missing"] += 1
-            new = s["text"]
-        elif not _plausible(s["text"], new):
-            stats["rejected"] += 1
-            rejected.append({"i": i, "old": s["text"], "new": new})
+            stats["kept"] += 1
             new = s["text"]
         elif new != s["text"]:
             stats["changed"] += 1
         result.append({**s, "text": new})
     log.info("polish %s: %s", course, stats)
-    return result, {**stats, "rejected_lines": rejected}
+    return result, {**stats, "dropped_lines": dropped}
