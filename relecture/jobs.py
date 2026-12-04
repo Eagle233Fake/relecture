@@ -208,6 +208,29 @@ def _download_loop() -> None:
             _wake_transcribe.set()
 
 
+# Where in a recording to listen, as fractions of its length: the middle first, then spread
+# over the rest. A lecture can be quiet at any one point (students writing, a video playing),
+# so it counts as silent only when every point is.
+LISTEN_AT = (0.5, 0.3, 0.7, 0.1, 0.9, 0.2, 0.4, 0.6, 0.8)
+
+
+def _pick_view(views: list[dict]) -> dict:
+    """The camera view whose audio track carries the lecture. Each view has its own track and
+    only one has the lecturer's mic; the others are faint room audio or silence."""
+    length = views[0].get("seconds") or 3300
+    heard = set()  # views read successfully at least once
+    for at in LISTEN_AT:
+        loud = {v["url"]: media.loudness(v["url"], length * at) for v in views}
+        heard |= {url for url, x in loud.items() if x > media.FAILED_DB}
+        view = max(views, key=lambda v: loud[v["url"]])
+        if loud[view["url"]] >= media.SILENT_DB:
+            return view
+    # Silent only if every view could be read: an unreadable one may be the one with the mic.
+    if len(heard) < len(views):
+        raise RuntimeError("读取录像失败，请稍后重试")
+    raise RuntimeError("这节课的录像没有声音")
+
+
 def _download(lesson_id: int) -> None:
     lesson = db.lesson(lesson_id)
     try:
@@ -222,13 +245,7 @@ def _download(lesson_id: int) -> None:
             views = ecnu.video_urls(lesson_id)
             if not views:
                 raise RuntimeError("这节课没有回放")
-            # Each camera view has its own audio track and only one carries the lecturer's
-            # mic; the others are faint room audio or silence. Sample the middle of each.
-            mid = (views[0].get("seconds") or 1200) / 2
-            loud = {v["url"]: media.loudness(v["url"], mid) for v in views}
-            view = max(views, key=lambda v: loud[v["url"]])
-            if loud[view["url"]] < media.SILENT_DB:
-                raise RuntimeError("这节课的录像没有声音")
+            view = _pick_view(views)
             last = [0.0]
 
             def on_audio(p: float) -> None:

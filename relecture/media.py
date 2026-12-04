@@ -64,10 +64,11 @@ def loudness(url: str, at: float, seconds: int = 20) -> float:
         capture_output=True, text=True, timeout=120,
     ).stderr
     m = re.search(r"mean_volume: (-?[\d.]+) dB", out)
-    return float(m.group(1)) if m else -200.0
+    return float(m.group(1)) if m else FAILED_DB
 
 
 SILENT_DB = -70.0
+FAILED_DB = -200.0  # loudness() when ffmpeg couldn't read the clip
 
 
 def remote_size(url: str) -> int:

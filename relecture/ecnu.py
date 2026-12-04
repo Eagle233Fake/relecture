@@ -174,12 +174,17 @@ def _get(path: str, params: dict | None = None, _retry: bool = True, body: dict 
         raise NotLoggedIn("ECNU 登录已过期")
     if r.status_code != 200:
         raise PlatformError(f"{path} 返回 {r.status_code}")
-    body = r.json()
-    if isinstance(body, dict) and "data" in body and "ok" in body:
-        if not body.get("ok"):
-            raise PlatformError(body.get("message") or f"{path} 调用失败")
-        return body["data"]
-    return body
+    data = r.json()
+    # Some endpoints answer an expired JWT with a normal 200 response instead of a redirect.
+    if isinstance(data, dict) and (data.get("status") == 10014 or "token expired" in str(data.get("message"))):
+        if _retry and refresh():
+            return _get(path, params, False, body)
+        raise NotLoggedIn("ECNU 登录已过期")
+    if isinstance(data, dict) and "data" in data and "ok" in data:
+        if not data.get("ok"):
+            raise PlatformError(data.get("message") or f"{path} 调用失败")
+        return data["data"]
+    return data
 
 
 def _probe() -> bool:
