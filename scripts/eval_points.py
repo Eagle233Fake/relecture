@@ -2,7 +2,7 @@
 
     uv run python scripts/eval_points.py polish NAME [ID...]  # polish transcripts (saved to the database)
     uv run python scripts/eval_points.py polished NAME # dropped output lines and a sample of changes
-    uv run python scripts/eval_points.py run NAME [polished]  # extract points (optionally only polished lessons)
+    uv run python scripts/eval_points.py run NAME [polished]  # extract points class by class (optionally only polished lessons)
     uv run python scripts/eval_points.py review NAME   # each point with the transcript around it
     uv run python scripts/eval_points.py misses NAME   # keyword hits with no point nearby
     uv run python scripts/eval_points.py compare A B   # how much two runs agree
@@ -95,29 +95,37 @@ def polished(name: str, sample: str = "40") -> None:
 
 
 def run(name: str, only: str = "") -> None:
+    """Extract items class by class, as the app does; results are stored per lesson."""
     settings = config.load()
     settings["llm"]["kinds"] = list(llm.KINDS)
     lessons = _lessons()
     if only == "polished":  # e.g. while a polish run is still going
         lessons = [l for l in lessons if l["polished"]]
+    groups = [g for g in db.classes(lessons)]
 
-    def one(l: dict) -> tuple[int, dict]:
+    def one(g: list[dict]) -> dict[int, dict]:
         t = time.time()
         try:
-            out = llm.digest(settings, l["course_name"], l["polished"] or l["transcript"], want_summary=False)
-            return l["id"], {"points": out["points"], "usage": out["usage"], "seconds": round(time.time() - t)}
+            parts, starts = db.layout(g, [l["polished"] or l["transcript"] for l in g])
+            out = llm.digest(settings, g[0]["course_name"], parts, want_summary=False, starts=starts)
+            secs = round(time.time() - t)
+            return {l["id"]: {"points": out["points"][i], "usage": out["usage"] if i == 0 else {},
+                              "seconds": secs} for i, l in enumerate(g)}
         except Exception as e:
-            return l["id"], {"error": str(e)}
+            return {l["id"]: {"error": str(e)} for l in g}
 
-    with ThreadPoolExecutor(3) as pool:
-        results = dict(pool.map(one, lessons))
+    results: dict[int, dict] = {}
+    with ThreadPoolExecutor(2) as pool:  # x2 requests each: stays under ChatECNU's limit of 5
+        for r in pool.map(one, groups):
+            results.update(r)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{name}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
     usage = [r["usage"] for r in results.values() if "usage" in r]
     tin = sum(u.get("prompt_tokens", 0) for u in usage)
     tout = sum(u.get("completion_tokens", 0) for u in usage)
     errors = [k for k, r in results.items() if "error" in r]
-    print(f"{len(results)} lessons, {sum(len(r.get('points') or []) for r in results.values())} points, "
+    print(f"{len(groups)} classes, {len(results)} lessons, "
+          f"{sum(len(r.get('points') or []) for r in results.values())} points, "
           f"{tin} in + {tout} out tokens (~{tin / 1e6 * 100 + tout / 1e6 * 400:.1f} credits off-peak), "
           f"errors: {errors}")
 

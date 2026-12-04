@@ -100,10 +100,12 @@ def update_course(course_id: int, body: CourseOptions):
 
 @app.get("/api/courses/{course_id}/lessons")
 def lessons(course_id: int):
-    out = db.lessons(course_id)
-    for l in out:
-        left = jobs.remaining(l)
-        l["remaining"] = round(left) if left is not None else None
+    """Lessons in time order; `cls` is the first lesson of the class each belongs to."""
+    out = []
+    for group in db.classes(db.lessons(course_id)):
+        for l in group:
+            left = jobs.remaining(l)
+            out.append({**l, "cls": group[0]["id"], "remaining": round(left) if left is not None else None})
     return out
 
 
@@ -112,8 +114,7 @@ def queue():
     return jobs.queue_estimate()
 
 
-@app.get("/api/lessons/{lesson_id}")
-def lesson(lesson_id: int):
+def _lesson(lesson_id: int) -> dict:
     d = db.lesson(lesson_id)
     if not d:
         raise HTTPException(404)
@@ -122,14 +123,31 @@ def lesson(lesson_id: int):
     return d
 
 
+@app.get("/api/lessons/{lesson_id}")
+def lesson(lesson_id: int):
+    return _lesson(lesson_id)
+
+
+@app.get("/api/lessons/{lesson_id}/class")
+def lesson_class(lesson_id: int):
+    """Every lesson of the class this one belongs to, in time order."""
+    return [_lesson(i) for i in db.class_of(lesson_id) or [lesson_id]]
+
+
 @app.get("/api/lessons/{lesson_id}/transcript.txt", response_class=PlainTextResponse)
 def transcript_txt(lesson_id: int, original: bool = False):
-    """The polished text when there is one, unless `original` asks for the recognizer's."""
-    d = db.lesson(lesson_id)
-    if not d or not d["transcript"]:
+    """The whole class's text: polished where there is some, unless `original` asks for the
+    recognizer's. Each period is headed when there are several."""
+    parts = [d for d in map(db.lesson, db.class_of(lesson_id)) if d and d["transcript"]]
+    if not parts:
         raise HTTPException(404)
-    segments = d["transcript"] if original or not d["polished"] else d["polished"]
-    return "\n".join(f"[{_ts(s['start'])}] {s['text']}" for s in segments)
+    texts, _ = db.layout(parts, [d["transcript"] if original or not d["polished"] else d["polished"] for d in parts])
+    out = []
+    for d, segments in zip(parts, texts):
+        if len(parts) > 1:
+            out.append(f"{'' if not out else chr(10)}# {(d['begin_time'] or '')[11:16]}")
+        out += [f"[{_ts(s['start'])}] {s['text']}" for s in segments]
+    return "\n".join(out)
 
 
 class Ids(BaseModel):
@@ -150,7 +168,8 @@ def polish(body: Ids):
 
 @app.post("/api/points")
 def points(body: Ids):
-    """Course items (and a summary where the platform has none); polishes first if needed."""
+    """Course items and a summary for the classes these lessons belong to; polishes first if
+    needed."""
     return {"queued": jobs.enqueue_ai(body.ids, "digest")}
 
 

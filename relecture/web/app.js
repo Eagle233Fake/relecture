@@ -165,11 +165,23 @@ function statusCell(l) {
   return l.has_video ? "" : `<span class="sub">没有回放</span>`;
 }
 
-const fmtWhen = (l) => {
-  const t = l.begin_time || "";
-  const date = t ? `${+t.slice(5, 7)}月${+t.slice(8, 10)}日 ${t.slice(11, 16)}` : "";
-  return l.week ? `第 ${l.week} 周，${date}` : date;
+// A class: the lessons (45-minute periods) of a course taught back to back on one day.
+const fmtWhen = (ls) => {
+  const t = ls[0].begin_time || "";
+  const end = ls.length > 1 ? `–${(ls[ls.length - 1].end_time || "").slice(11, 16)}` : "";
+  const date = t ? `${+t.slice(5, 7)}月${+t.slice(8, 10)}日 ${t.slice(11, 16)}${end}` : "";
+  return ls[0].week ? `第 ${ls[0].week} 周，${date}` : date;
 };
+
+function byClass(lessons) {
+  const out = [];
+  for (const l of lessons) {
+    const last = out[out.length - 1];
+    if (last && last[0].cls === l.cls) last.push(l);
+    else out.push([l]);
+  }
+  return out;
+}
 
 // Whisper segments are a few seconds long; group them into readable paragraphs.
 function paragraphs(segs) {
@@ -191,22 +203,31 @@ function paragraphs(segs) {
 let pollTimer;
 let refreshed = new Set(); // courses whose platform transcripts were re-checked this session
 
-// Every lesson with a recording gets both buttons; each is greyed out when it can't do
-// anything new (the platform has no transcript, or that version is already here).
-function actions(l) {
-  if (!l.has_video) return "";
-  const idle = ["new", "error", "done"].includes(l.status);
-  const done = l.status === "done";
-  const from = l.source || "local";
+// Each class gets both buttons, acting on its lessons with a recording; each is greyed out
+// when it can't do anything new (the platform has no transcript, or that version is here).
+const canImport = (l) => l.has_video && ["new", "error", "done"].includes(l.status) && l.platform_text && !(l.status === "done" && l.source === "platform");
+const canLocal = (l) => l.has_video && ["new", "error", "done"].includes(l.status) && !(l.status === "done" && (l.source || "local") === "local");
+
+function actions(ls) {
+  if (!ls.some((l) => l.has_video)) return "";
+  const done = ls.find((l) => l.status === "done");
   const off = (b) => (b ? "" : "disabled");
-  const view = done ? `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>` : "";
+  const view = done ? `<a href="#/lesson/${done.id}"><button class="ghost">查看</button></a>` : "";
+  const imp = ls.filter(canImport), local = ls.filter(canLocal);
   // Importing is the quick way when the platform has a transcript, so it's the filled button.
-  const suggest = l.platform_text && !done ? "" : "ghost";
-  return `${view}<button class="${suggest}" data-go="${l.id}" ${off(idle && l.platform_text && !(done && from === "platform"))}>导入</button><button class="ghost" data-local="${l.id}" ${off(idle && !(done && from === "local"))}>本机转写</button>`;
+  const suggest = imp.some((l) => l.status !== "done") ? "" : "ghost";
+  return `${view}<button class="${suggest}" data-go="${imp.map((l) => l.id)}" ${off(imp.length)}>导入</button><button class="ghost" data-local="${local.map((l) => l.id)}" ${off(local.length)}>本机转写</button>`;
+}
+
+// One line per period when a class has several and they differ.
+function classState(ls) {
+  const cells = ls.map((l) => statusCell(l));
+  if (new Set(cells).size === 1) return cells[0];
+  return cells.map((c, i) => `<div class="part-state"><span class="part">第${i + 1}节</span><span>${c || `<span class="sub">未转写</span>`}</span></div>`).join("");
 }
 
 let introChecked = false;
-const INTRO_VERSION = 3; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 4; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -228,39 +249,45 @@ async function viewCourse(id) {
   maybeShowIntro().catch(() => {});
   const course = courses.find((c) => c.id === id);
   const lessons = await api(`/courses/${id}/lessons`);
+  const classes = byClass(lessons);
   const ready = lessons.filter((l) => l.has_video && ["new", "error"].includes(l.status));
   const idleDone = lessons.filter((l) => l.status === "done" && !AI_BUSY.includes(l.ai_status));
   const unpolished = idleDone.filter((l) => !l.has_polished);
   const unpointed = idleDone.filter((l) => !l.has_points);
+  // The toolbar counts classes, like the table rows; course items are extracted per class.
+  const nClasses = (ls) => new Set(ls.map((l) => l.cls)).size;
   $("#main").innerHTML = `
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
-      <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${ready.length}）</button>
-      <button id="pol" class="ghost" ${unpolished.length ? "" : "disabled"}>润色（${unpolished.length}）</button>
-      <button id="pts" class="ghost" ${unpointed.length ? "" : "disabled"}>提取课程事项（${unpointed.length}）</button>
+      <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</button>
+      <button id="pol" class="ghost" ${unpolished.length ? "" : "disabled"}>润色（${nClasses(unpolished)}）</button>
+      <button id="pts" class="ghost" ${unpointed.length ? "" : "disabled"}>提取课程事项（${nClasses(unpointed)}）</button>
       <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</button></a>
       <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
     <div class="notice" id="redo" hidden></div>
     <table>
       <thead><tr><th></th><th>上课时间</th><th>状态</th><th></th></tr></thead>
-      <tbody>${lessons
+      <tbody>${classes
         .map(
-          (l, i) => `<tr>
+          (ls, i) => `<tr>
             <td class="num">${i + 1}</td>
-            <td class="when">${fmtWhen(l)}</td>
-            <td class="state">${statusCell(l)}</td>
-            <td class="act">${actions(l)}</td></tr>`
+            <td class="when">${fmtWhen(ls)}</td>
+            <td class="state">${classState(ls)}</td>
+            <td class="act">${actions(ls)}</td></tr>`
         )
         .join("")}</tbody>
     </table>`;
   const byId = Object.fromEntries(lessons.map((l) => [l.id, l]));
+  const ids = (b, key) => b.dataset[key].split(",").map(Number);
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = async () => {
-    if (await replaceOk(byId[b.dataset.go], false)) queue([+b.dataset.go], id);
+    const todo = ids(b, "go");
+    if (await replaceOk(todo.map((i) => byId[i]), false)) queue(todo, id);
   }));
   $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = async () => {
-    if (await replaceOk(byId[b.dataset.local], true)) queue([+b.dataset.local], id, true);
+    const todo = ids(b, "local");
+    if (await replaceOk(todo.map((i) => byId[i]), true)) queue(todo, id, true);
   }));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
   $("#pol").onclick = async () => {
@@ -302,10 +329,11 @@ async function viewCourse(id) {
 }
 
 // Each lesson keeps one transcript. Getting the other kind replaces it, so ask first.
-function replaceOk(l, local) {
-  if (l.status !== "done") return Promise.resolve(true);
+function replaceOk(ls, local) {
+  const done = ls.filter((l) => l.status === "done");
+  if (!done.length) return Promise.resolve(true);
   const d = $("#confirm");
-  const polished = l.has_polished ? "，润色要重新做" : "";
+  const polished = done.some((l) => l.has_polished) ? "，润色要重新做" : "";
   d.querySelector("p").textContent = local
     ? `每节课只保留一份文字稿。本机转写完成后会替换平台文字稿${polished}。平台文字稿之后可以再导入。`
     : `每节课只保留一份文字稿。导入后会替换本机转写的文字稿${polished}。本机文字稿要重新转写才能找回。`;
@@ -323,59 +351,94 @@ async function queue(ids, courseId, local = false) {
 // Show the polished transcript when there is one, unless the reader switched to the original.
 let showOriginal = false;
 
-async function viewLesson(id, jumpTo = null) {
-  const [l, s] = await Promise.all([api(`/lessons/${id}`), api("/settings")]);
-  showOriginal = !!s.ui?.original;
-  renderCourses(l.course_id);
-  const original = showOriginal || !l.polished;
-  const paras = paragraphs((original ? l.transcript : l.polished) || []);
-  const slides = [...(l.slides || [])].sort((a, b) => a.t - b.t);
-  const sections = [...(l.summary?.sections || [])].sort((a, b) => a.start - b.start);
-  let ci = 0;
-  // Pin each slide next to the paragraph being spoken when it appeared.
-  let si = 0;
+const partName = (l, i) => `第${i + 1}节 ${(l.begin_time || "").slice(11, 16)}`;
+
+// A recording runs about 55 minutes but the next period starts 50 minutes later, and its
+// recording begins with the same last minutes. With the next period here, they are shown
+// there only: `cut` is where this period's own part ends, in seconds.
+const secs = (t) => Date.parse((t || "").replace(" ", "T")) / 1000;
+
+// One period's text, with slides beside the paragraphs and summary sections as headings.
+function partBody(l, original, cut = Infinity) {
+  const own = (x) => x < cut;
+  const paras = paragraphs(((original || !l.polished ? l.transcript : l.polished) || []).filter((s) => own(s.start)));
+  const slides = [...(l.slides || [])].filter((x) => own(x.t)).sort((a, b) => a.t - b.t);
+  const sections = [...(l.summary?.sections || [])].filter((x) => own(x.start)).sort((a, b) => a.start - b.start);
   const pin = (s) => `<a class="pin" href="${esc(s.image)}" target="_blank" rel="noreferrer">
       <img loading="lazy" src="${esc(s.image)}" alt="${esc(s.text.slice(0, 80))}"><time>${fmtTs(s.t)}</time></a>`;
-  let body = "";
+  let body = "", si = 0, ci = 0;
   paras.forEach((p, i) => {
-    // Slides shown while this paragraph was spoken sit beside it.
     let pins = "";
     const until = i === paras.length - 1 ? Infinity : paras[i + 1].start;
     while (si < slides.length && slides[si].t < until) pins += pin(slides[si++]);
-    // The platform's section summaries become headings where each section starts.
     while (ci < sections.length && sections[ci].start < until) {
       const sec = sections[ci++];
       body += `<section class="chapter"><h2><time>${fmtTs(sec.start)}</time>${esc(sec.title)}</h2><p>${esc(sec.content)}</p></section>`;
     }
-    body += `<div class="row" data-t="${p.start}"><div class="para"><time>${fmtTs(p.start)}</time><p>${esc(p.text)}</p></div><div class="pins">${pins}</div></div>`;
+    body += `<div class="row" data-l="${l.id}" data-t="${p.start}"><div class="para"><time>${fmtTs(p.start)}</time><p>${esc(p.text)}</p></div><div class="pins">${pins}</div></div>`;
   });
-  const file = `${l.course_name}-${(l.begin_time || "").slice(0, 10)}.txt`;
-  const busy = AI_BUSY.includes(l.ai_status);
-  const polishLabel = l.ai_status === "polishing" ? "正在润色…" : l.polished ? "重新润色" : "润色";
-  const ptsLabel = l.ai_status === "digesting" ? "正在提取…" : l.points ? "重新提取课程事项" : "提取课程事项";
-  const toggle = l.polished
+  return body;
+}
+
+async function viewLesson(id, jumpTo = null) {
+  const [ls, s] = await Promise.all([api(`/lessons/${id}/class`), api("/settings")]);
+  showOriginal = !!s.ui?.original;
+  const l0 = ls[0];
+  renderCourses(l0.course_id);
+  const done = ls.filter((l) => l.status === "done" && l.transcript);
+  const anyPolished = done.some((l) => l.polished);
+  const original = showOriginal || !anyPolished;
+  const several = ls.length > 1;
+  // A class summary written for all its periods shares one overview; platform summaries are
+  // per period, so then each period shows its own.
+  const overviews = [...new Set(done.map((l) => l.summary?.overview).filter(Boolean))];
+  const shared = overviews.length === 1 && done.every((l) => l.summary?.overview === overviews[0]) ? overviews[0] : null;
+  let body = "";
+  ls.forEach((l, i) => {
+    const ready = done.includes(l);
+    if (several) {
+      const how = ready ? `${l.source === "platform" ? "平台转写" : "本机转写"}${l.polished ? "，已润色" : ""}` : "没有文字稿";
+      body += `<h2 class="part-head" data-part="${l.id}">${partName(l, i)}<span class="sub">${how}</span></h2>`;
+      if (!shared && ready && l.summary?.overview) body += `<p class="overview">${esc(l.summary.overview)}</p>`;
+    }
+    if (ready) {
+      const next = done[done.indexOf(l) + 1];
+      body += partBody(l, original, next ? secs(next.begin_time) - secs(l.begin_time) || Infinity : Infinity);
+    }
+  });
+  const points = done.some((l) => l.points)
+    ? done.flatMap((l) => (l.points || []).map((p) => ({ ...p, l, label: several ? `第${ls.indexOf(l) + 1}节 ` : "" })))
+    : null;
+  const file = `${l0.course_name}-${(l0.begin_time || "").slice(0, 10)}.txt`;
+  const busy = ls.some((l) => AI_BUSY.includes(l.ai_status));
+  const polishLabel = ls.some((l) => l.ai_status === "polishing") ? "正在润色…" : done.every((l) => l.polished) ? "重新润色" : "润色";
+  const ptsLabel = ls.some((l) => l.ai_status === "digesting") ? "正在提取…" : done.every((l) => l.points) ? "重新提取课程事项" : "提取课程事项";
+  const toggle = anyPolished
     ? `<div class="seg" role="group"><button type="button" data-original="0" class="${original ? "" : "on"}">润色后</button><button type="button" data-original="1" class="${original ? "on" : ""}">原始</button></div>`
     : "";
+  const failed = ls.find((l) => l.ai_status === "error");
+  const sub = several ? fmtWhen(ls) : `${fmtWhen(ls)}，${l0.source === "platform" ? "平台转写" : "本机转写"}${l0.polished ? "，已润色" : ""}`;
+  const ids = done.map((l) => l.id);
   $("#main").innerHTML = `
     <div class="reader">
       <div class="head">
-        <h1>${esc(l.course_name)}</h1>
-        <p class="sub">${fmtWhen(l)}，${l.source === "platform" ? "平台转写" : "本机转写"}${l.polished ? "，已润色" : ""}</p>
-        ${l.summary?.overview ? `<p class="overview">${esc(l.summary.overview)}</p>` : ""}
-        <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
-          <button class="ghost" id="pol" ${busy ? "disabled" : ""}>${polishLabel}</button>
-          <button class="ghost" id="pts" ${busy ? "disabled" : ""}>${ptsLabel}</button>${toggle}</div>
-        ${l.ai_status === "error" ? `<p class="state-error">${esc(l.ai_error)}${/Key/.test(l.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
-        ${l.points ? pointsBlock(l.points) : ""}
+        <h1>${esc(l0.course_name)}</h1>
+        <p class="sub">${sub}</p>
+        ${shared || (!several && l0.summary?.overview) ? `<p class="overview">${esc(shared || l0.summary.overview)}</p>` : ""}
+        <div class="toolbar"><a href="/api/lessons/${l0.id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
+          <button class="ghost" id="pol" ${busy || !ids.length ? "disabled" : ""}>${polishLabel}</button>
+          <button class="ghost" id="pts" ${busy || !ids.length ? "disabled" : ""}>${ptsLabel}</button>${toggle}</div>
+        ${failed ? `<p class="state-error">${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
+        ${points ? pointsBlock(points) : ""}
       </div>
       ${body}
     </div>`;
   $("#pol").onclick = async () => {
-    await api("/polish", { method: "POST", body: { ids: [id] } });
+    await api("/polish", { method: "POST", body: { ids } });
     viewLesson(id);
   };
   $("#pts").onclick = async () => {
-    await api("/points", { method: "POST", body: { ids: [id] } });
+    await api("/points", { method: "POST", body: { ids } });
     viewLesson(id);
   };
   $("#main").querySelectorAll("[data-original]").forEach((b) => (b.onclick = async () => {
@@ -386,27 +449,26 @@ async function viewLesson(id, jumpTo = null) {
     const top = rowsBefore[0]?.getBoundingClientRect().top < 0 ? rowsBefore.find((r) => r.getBoundingClientRect().bottom > 0) : null;
     await api("/settings", { method: "PUT", body: { ui: { original: want } } });
     await viewLesson(id);
-    if (top) {
-      const rows = [...$("#main").querySelectorAll(".row[data-t]")];
-      (rows.filter((r) => +r.dataset.t <= +top.dataset.t).pop() || rows[0])?.scrollIntoView({ block: "start" });
-    }
+    if (top) jump(+top.dataset.l, +top.dataset.t, false);
   }));
   $("#main").querySelectorAll("[data-jump]").forEach((a) => (a.onclick = (e) => {
     e.preventDefault();
-    jump(+a.dataset.jump);
+    jump(+a.dataset.l, +a.dataset.jump);
   }));
-  if (jumpTo != null) jump(jumpTo);
+  if (jumpTo != null) jump(id, jumpTo);
+  else if (id !== l0.id) $(`[data-part="${id}"]`)?.scrollIntoView({ block: "start" });
   clearTimeout(pollTimer);
   if (busy) pollTimer = setTimeout(() => location.hash.startsWith(`#/lesson/${id}`) && viewLesson(id), 3000);
 }
 
-// Scroll to the paragraph being spoken at `t` seconds and flash it.
-function jump(t) {
-  const rows = [...$("#main").querySelectorAll(".row[data-t]")];
+// Scroll to the paragraph of lesson `lid` being spoken at `t` seconds and flash it.
+function jump(lid, t, flash = true) {
+  const rows = [...$("#main").querySelectorAll(`.row[data-l="${lid}"]`)];
   const row = rows.filter((r) => +r.dataset.t <= t + 1).pop() || rows[0];
   if (!row) return;
   // A row can be taller than the screen when many slides sit beside it, so align its top.
   row.scrollIntoView({ block: "start" });
+  if (!flash) return;
   row.classList.remove("flash");
   void row.offsetWidth;
   row.classList.add("flash");
@@ -421,9 +483,9 @@ const KIND_ORDER = ["作业", "考试", "考勤", "互动", "通知"];
 const KINDS = [["考勤", "考勤点名"], ["互动", "课堂互动"], ["作业", "作业要求"], ["考试", "考试"], ["通知", "课程通知"]];
 
 function pointsBlock(points) {
-  if (!points.length) return `<p class="sub">这节课没有提到考勤、作业、考试等事项。</p>`;
+  if (!points.length) return `<p class="sub">这次课没有提到考勤、作业、考试等事项。</p>`;
   return `<ul class="points">${points
-    .map((p) => `<li><span class="kind">${esc(p.kind)}</span><a href="#" data-jump="${p.start}"><time>${fmtTs(p.start)}</time></a><span>${esc(p.text)}</span></li>`)
+    .map((p) => `<li><span class="kind">${esc(p.kind)}</span><a href="#" data-l="${p.l.id}" data-jump="${p.start}"><time>${p.label}${fmtTs(p.start)}</time></a><span>${esc(p.text)}</span></li>`)
     .join("")}</ul>`;
 }
 
@@ -441,7 +503,7 @@ async function viewPoints(id) {
     ${groups.length ? groups.map((g) => `
       <section class="kind-group"><h2>${g.kind}</h2>
         <ul class="points">${g.items.map((p) => `
-          <li><a href="#/lesson/${p.l.id}?t=${Math.floor(p.start)}"><time>${fmtDay(p.l)}</time><time>${fmtTs(p.start)}</time></a><span>${esc(p.text)}</span></li>`).join("")}
+          <li><a href="#/lesson/${p.l.id}?t=${Math.floor(p.start)}"><time>${fmtDay(p.l)}</time><time>${p.l.parts > 1 ? `第${p.l.part + 1}节 ` : ""}${fmtTs(p.start)}</time></a><span>${esc(p.text)}</span></li>`).join("")}
         </ul></section>`).join("") : `<p class="empty">已提取的课里没有提到考勤、作业、考试等事项。</p>`}`;
 }
 
@@ -484,7 +546,7 @@ async function viewSettings() {
         <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
         <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
         <div class="field"><label>概要</label>
-          <div class="radio"><label><input type="checkbox" name="llm.summary" ${s.llm.summary ? "checked" : ""}>平台没有概要的课，提取课程事项时一起生成</label></div></div>
+          <div class="radio"><label><input type="checkbox" name="llm.summary" ${s.llm.summary ? "checked" : ""}>提取课程事项时一起生成</label></div></div>
         <div class="field"><label>课程事项</label>
           <div class="radio">${KINDS.map(([k, label]) => `<label><input type="checkbox" name="llm.kind" value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</label>`).join("")}</div></div>
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>

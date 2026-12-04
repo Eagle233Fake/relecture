@@ -3,9 +3,11 @@ has none, a summary."""
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from openai import OpenAI
 
@@ -49,24 +51,35 @@ def _sec(ts) -> float | None:
 
 
 def _lines(segments: list[dict]) -> str:
-    """The transcript as timestamped lines, merged into ~20-second chunks to save tokens."""
-    out, cur, start = [], [], None
+    """The transcript as timestamped lines, merged into ~20-second chunks to save tokens. When
+    a class has several periods, a marker line shows where each one starts."""
+    out, cur, start, part = [], [], None, None
+
+    def flush():
+        if cur:
+            out.append(f"[{_ts(start)}] {''.join(cur)}")
+
     for s in segments:
+        if s.get("part") != part:
+            flush()
+            cur, start, part = [], None, s.get("part")
+            if part:  # not before the first period
+                out.append(f"——第{part + 1}节——")
         if start is None:
             start = s["start"]
         cur.append(s["text"])
         if s["end"] - start >= 20:
-            out.append(f"[{_ts(start)}] {''.join(cur)}")
+            flush()
             cur, start = [], None
-    if cur:
-        out.append(f"[{_ts(start)}] {''.join(cur)}")
+    flush()
     return "\n".join(out)
 
 
-HEAD = """下面是一节大学课程的录音转写稿，每行开头是录音里的时间（分:秒）。转写稿由语音识别生成，有错字和断句错误。
+HEAD = """下面是{what}，每行开头是录音里的时间（分:秒）。转写稿由语音识别生成，可能有错字和断句错误。{parts}
 
 课程：{course}
 """
+PARTS = "这次课连着上了几节，中间有课间休息，“——第2节——”这样的行标出每节开始的位置。"
 
 # The model always sorts into all five kinds; which ones the user wants is applied to the
 # result. Leaving a kind out of the prompt makes the model force those items into another.
@@ -102,12 +115,12 @@ POINTS_TASK = """
 - 每条写成一两句完整的话，保留原话里的具体信息（日期、次数、比例、页码等）。
 - time 写这件事在录音里开始被讲到的时间，用转写稿里的时间格式。
 - 同一件事讲了多次，合并成一条，time 用第一次讲到的时间。
-- 没有的类别不用写。整节课都没有就返回空列表。
+- 没有的类别不用写。一件都没有就返回空列表。
 """
 
 SUMMARY_TASK = """
-请为这节课写一份概要：
-- overview：两三句话说明这节课讲了什么。
+请为这次课写一份概要：
+- overview：两三句话说明这次课讲了什么。
 - sections：按讲课的先后分成几段（一般 3 到 8 段），每段有标题、两三句内容说明和起止时间。
 """
 
@@ -123,16 +136,10 @@ SUMMARY_FORMAT = ('"overview": "……", '
                   '"sections": [{"title": "……", "content": "……", "start": "00:40", "end": "18:20"}]')
 
 
-def _prompt(course: str, segments: list[dict], kinds: bool, want_summary: bool) -> str:
-    parts, fmt = [HEAD.format(course=course)], []
-    if kinds:
-        parts.append(POINTS_TASK)
-        fmt.append(POINTS_FORMAT)
-    if want_summary:
-        parts.append(SUMMARY_TASK)
-        fmt.append(SUMMARY_FORMAT)
-    parts.append(TAIL.format(format="{" + ", ".join(fmt) + "}", transcript=_lines(segments)))
-    return "".join(parts)
+def _prompt(course: str, segments: list[dict], task: str, fmt: str, what: str) -> str:
+    several = len({seg.get("part") for seg in segments}) > 1 or any(seg.get("part") for seg in segments)
+    return (HEAD.format(what=what, parts=PARTS if several else "", course=course) + task
+            + TAIL.format(format="{" + fmt + "}", transcript=_lines(segments)))
 
 
 def _json(text: str) -> dict:
@@ -144,42 +151,146 @@ def _json(text: str) -> dict:
     return json.loads(text[start : end + 1])
 
 
-def digest(settings: dict, course: str, segments: list[dict], want_summary: bool) -> dict:
-    """Key points of every kind, plus a summary if asked. Settings choose which kinds are
-    shown, not which are extracted. Returns {"points": [...] | None, "summary": {...} | None,
-    "usage": {...}}; points is None when no kind is wanted at all."""
-    kinds = bool(settings["llm"].get("kinds"))
-    if not kinds and not want_summary:
-        raise RuntimeError("设置里没有选要提取的内容")
-    prompt = _prompt(course, segments, kinds, want_summary)
+# One class is often several 45-minute periods recorded separately. Their transcripts are laid
+# end to end on one timeline, so items and the summary cover the class as a whole.
+#
+# Items are extracted from 15-minute windows rather than the whole class at once: in one long
+# request the model misses things said in passing (a group password, a reading assignment),
+# and which ones it misses changes from run to run. Windows overlap by a minute so an item
+# said across a boundary is seen whole by one of them; the merge drops the copies.
+
+WINDOW = 15 * 60
+OVERLAP = 60
+
+
+def _timeline(parts: list[list[dict]], starts: list[float] | None = None) -> tuple[list[float], list[dict]]:
+    """Each period's offset on the joint timeline, and every segment moved onto it. `starts`
+    are the periods' scheduled starts in seconds from the first; without them the periods
+    are laid end to end."""
+    offsets, joined, at = [], [], 0.0
+    for i, segs in enumerate(parts):
+        if starts is not None:
+            at = max(at, starts[i])
+        offsets.append(at)
+        joined += [{**seg, "start": seg["start"] + at, "end": seg["end"] + at, "part": i} for seg in segs]
+        if segs:
+            at += max(seg["end"] for seg in segs) + 1
+    return offsets, joined
+
+
+def _windows(segments: list[dict]) -> list[list[dict]]:
+    if not segments:
+        return []
+    end, a, out = segments[-1]["end"], segments[0]["start"], []
+    while a < end:
+        b = a + WINDOW
+        if end - b < 5 * 60:  # don't leave a few minutes on their own
+            b = end + 1
+        out.append([seg for seg in segments if a - OVERLAP <= seg["start"] < b])
+        a = b
+    return out
+
+
+def _same(a: dict, b: dict) -> bool:
+    if a["kind"] != b["kind"]:
+        return False
+    sim = difflib.SequenceMatcher(None, a["text"], b["text"]).ratio()
+    return sim >= 0.6 or (abs(a["start"] - b["start"]) <= 2 * OVERLAP and sim >= 0.35)
+
+
+def _merge(points: list[dict]) -> list[dict]:
+    """One item per thing said: copies from overlapping windows, or the same item repeated
+    later, keep the earliest time and the fuller wording."""
+    out: list[dict] = []
+    for p in sorted(points, key=lambda p: p["start"]):
+        dup = next((q for q in out if _same(q, p)), None)
+        if dup is None:
+            out.append(dict(p))
+        elif len(p["text"]) > len(dup["text"]):
+            dup["text"] = p["text"]
+    return out
+
+
+def _ask(settings: dict, prompt: str) -> tuple[dict, dict]:
     r = client(settings).chat.completions.create(
         model=settings["llm"]["model"],
         messages=[{"role": "user", "content": prompt}],
         temperature=0.2,
     )
     usage = r.usage.model_dump() if r.usage else {}
-    log.info("digest %s: %s", course, usage)
-    data = _json(r.choices[0].message.content or "")
+    return _json(r.choices[0].message.content or ""), usage
+
+
+def _window_points(settings: dict, course: str, segs: list[dict]) -> tuple[list[dict], dict]:
+    what = f"大学课程录音转写稿中的一段（{_ts(segs[0]['start'])} 到 {_ts(segs[-1]['end'])}）"
+    data, usage = _ask(settings, _prompt(course, segs, POINTS_TASK, POINTS_FORMAT, what))
+    points = []
+    for p in data.get("points") or []:
+        t = _sec(p.get("time"))
+        text = (p.get("text") or "").strip()
+        if text and p.get("kind") in KINDS:
+            points.append({"kind": p["kind"], "start": t if t is not None else segs[0]["start"], "text": text})
+    return points, usage
+
+
+def _summary(settings: dict, course: str, segs: list[dict]) -> tuple[dict | None, dict]:
+    data, usage = _ask(settings, _prompt(course, segs, SUMMARY_TASK, SUMMARY_FORMAT, "一次大学课程的录音转写稿"))
+    if not (data.get("overview") or data.get("sections")):
+        return None, usage
+    sections = []
+    for sec in data.get("sections") or []:
+        start, end = _sec(sec.get("start")), _sec(sec.get("end"))
+        if sec.get("title") and start is not None:
+            sections.append({"title": sec["title"], "content": sec.get("content") or "", "start": start,
+                             "end": end if end is not None else start})
+    return {"overview": data.get("overview") or "", "sections": sections}, usage
+
+
+def _part_of(offsets: list[float], t: float) -> int:
+    return max((i for i, o in enumerate(offsets) if o <= t), default=0)
+
+
+def digest(settings: dict, course: str, parts: list[list[dict]], want_summary: bool,
+           starts: list[float] | None = None, workers: int = 2) -> dict:
+    """Course items of every kind, plus a summary if asked, for one class given as the
+    transcripts of its periods (each cut to its own part of the recording) and, if known,
+    when each period starts in seconds from the first. Settings choose which kinds are shown, not which are extracted.
+    Returns {"points": [[...] per period] | None, "summary": [{...} per period] | None,
+    "usage": {...}}. Each period's summary shares the class overview and holds the sections
+    that start in it; all times are within that period's own recording."""
+    kinds = bool(settings["llm"].get("kinds"))
+    if not kinds and not want_summary:
+        raise RuntimeError("设置里没有选要提取的内容")
+    offsets, joined = _timeline(parts, starts)
+    usage: dict = {}
+
+    def add(u: dict) -> None:
+        for k in ("prompt_tokens", "completion_tokens"):
+            usage[k] = usage.get(k, 0) + (u.get(k) or 0)
+
+    with ThreadPoolExecutor(workers) as pool:
+        summary_job = pool.submit(_summary, settings, course, joined) if want_summary else None
+        found = list(pool.map(lambda w: _window_points(settings, course, w), _windows(joined))) if kinds else []
+        whole, u = summary_job.result() if summary_job else (None, {})
+    add(u)
+    for _, u in found:
+        add(u)
+    log.info("digest %s: %d periods, %s", course, len(parts), usage)
 
     points = None
     if kinds:
-        points = []
-        for p in data.get("points") or []:
-            t = _sec(p.get("time"))
-            text = (p.get("text") or "").strip()
-            if text and p.get("kind") in KINDS:
-                points.append({"kind": p["kind"], "start": t if t is not None else 0, "text": text})
-        points.sort(key=lambda p: p["start"])
+        points = [[] for _ in parts]
+        for p in _merge([p for ps, _ in found for p in ps]):
+            i = _part_of(offsets, p["start"])
+            points[i].append({**p, "start": max(0.0, p["start"] - offsets[i])})
 
     summary = None
-    if want_summary and (data.get("overview") or data.get("sections")):
-        sections = []
-        for s in data.get("sections") or []:
-            start, end = _sec(s.get("start")), _sec(s.get("end"))
-            if s.get("title") and start is not None:
-                sections.append({"title": s["title"], "content": s.get("content") or "", "start": start,
-                                 "end": end if end is not None else start})
-        summary = {"overview": data.get("overview") or "", "sections": sections}
+    if whole:
+        summary = [{"overview": whole["overview"], "sections": []} for _ in parts]
+        for sec in whole["sections"]:
+            i = _part_of(offsets, sec["start"])
+            summary[i]["sections"].append({**sec, "start": sec["start"] - offsets[i],
+                                           "end": max(sec["start"], sec["end"]) - offsets[i]})
     return {"points": points, "summary": summary, "usage": usage}
 
 

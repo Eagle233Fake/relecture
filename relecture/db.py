@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 
 from .config import DB_PATH
 
@@ -159,6 +160,71 @@ def lessons(course_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# The platform lists each 45-minute period as its own lesson with its own recording. Periods
+# of a course on the same day with only a break between them are one class: they are shown,
+# summarised and searched for course items together. Transcription stays per period.
+CLASS_BREAK = 30 * 60  # seconds; a longer gap starts another class
+
+
+def _gap(prev: dict, nxt: dict) -> float | None:
+    try:
+        return (datetime.fromisoformat(nxt["begin_time"]) - datetime.fromisoformat(prev["end_time"])).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def classes(rows: list[dict]) -> list[list[dict]]:
+    """Group a course's lessons into classes, in time order."""
+    out: list[list[dict]] = []
+    for r in sorted(rows, key=lambda r: r["begin_time"] or ""):
+        last = out[-1][-1] if out else None
+        gap = _gap(last, r) if last else None
+        if last and r["course_id"] == last["course_id"] and gap is not None and 0 <= gap <= CLASS_BREAK \
+                and r["begin_time"][:10] == last["end_time"][:10]:
+            out[-1].append(r)
+        else:
+            out.append([r])
+    return out
+
+
+def cuts(lessons: list[dict]) -> list[float | None]:
+    """Where each lesson's own part of its recording ends, in seconds, given the lessons of a
+    class that have text. A recording runs about 55 minutes but the next period starts 50
+    minutes after this one, and its recording begins with the same last minutes; those belong
+    to the next lesson. None for the last lesson, or when times are missing."""
+    out: list[float | None] = []
+    for a, b in zip(lessons, lessons[1:] + [None]):
+        try:
+            out.append((datetime.fromisoformat(b["begin_time"]) - datetime.fromisoformat(a["begin_time"])).total_seconds()
+                       if b else None)
+        except (TypeError, ValueError):
+            out.append(None)
+    return out
+
+
+def layout(lessons: list[dict], texts: list[list[dict]]) -> tuple[list[list[dict]], list[float] | None]:
+    """The lessons' texts cut to their own part of the recording, and when each lesson starts
+    in seconds from the first (None when times are missing)."""
+    cut = cuts(lessons)
+    parts = [t if c is None else [s for s in t if s["start"] < c] for t, c in zip(texts, cut)]
+    starts: list[float] | None = [0.0]
+    for c in cut[:-1]:
+        starts = None if c is None or starts is None else starts + [starts[-1] + c]
+    return parts, starts
+
+
+def class_of(lesson_id: int) -> list[int]:
+    """Ids of the lessons in the class this lesson belongs to, in time order."""
+    r = conn().execute("SELECT course_id FROM lessons WHERE id=?", (lesson_id,)).fetchone()
+    if not r:
+        return []
+    for group in classes(lessons(r[0])):
+        ids = [l["id"] for l in group]
+        if lesson_id in ids:
+            return ids
+    return [lesson_id]
+
+
 def lesson(lesson_id: int) -> dict | None:
     r = conn().execute(
         """SELECT l.*, c.name AS course_name, c.trim AS course_trim FROM lessons l
@@ -195,12 +261,15 @@ def ai_pending() -> list[tuple[int, str]]:
 
 
 def course_points(course_id: int) -> list[dict]:
+    """Lessons with course items, each with its place in its class ("part" of "parts")."""
+    place = {l["id"]: (i, len(g)) for g in classes(lessons(course_id)) for i, l in enumerate(g)}
     rows = conn().execute(
         """SELECT id, begin_time, end_time, week, points FROM lessons
            WHERE course_id=? AND points IS NOT NULL ORDER BY begin_time""",
         (course_id,),
     ).fetchall()
-    return [{**dict(r), "points": json.loads(r["points"])} for r in rows]
+    return [{**dict(r), "points": json.loads(r["points"]), "part": place.get(r["id"], (0, 1))[0],
+             "parts": place.get(r["id"], (0, 1))[1]} for r in rows]
 
 
 def next_to_download() -> int | None:

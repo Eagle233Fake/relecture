@@ -97,52 +97,74 @@ def _summary_fields(lesson_id: int, platform_summary: dict | None) -> dict:
 
 
 def enqueue_ai(lesson_ids: list[int], job: str = "digest") -> int:
-    """Queue LLM work: "polish" corrects the transcript; "digest" also extracts course items
-    and, where the platform has none, writes a summary."""
+    """Queue LLM work: "polish" corrects each lesson's transcript; "digest" extracts course
+    items, and a summary, for each whole class the lessons belong to. Returns how many
+    lessons were queued."""
+    if job == "polish":
+        todo = [[lid] for lid in lesson_ids]
+    else:
+        todo, seen = [], set()
+        for lid in lesson_ids:
+            if lid not in seen:
+                ids = db.class_of(lid)
+                seen.update(ids)
+                todo.append(ids)
     n = 0
-    for lid in lesson_ids:
-        lesson = db.lesson(lid)
-        if not lesson or lesson["status"] != "done" or lesson["ai_status"] in db.AI_BUSY:
+    for ids in todo:
+        members = [l for l in map(db.lesson, ids) if l and l["status"] == "done"]
+        if not members or any(l["ai_status"] in db.AI_BUSY for l in members):
             continue
-        db.set_lesson(lid, ai_job=job, ai_status="queued", ai_error=None)
-        _ai.submit(_run_ai, lid, job)
-        n += 1
+        for l in members:
+            db.set_lesson(l["id"], ai_job=job, ai_status="queued", ai_error=None)
+        _ai.submit(_run_ai, [l["id"] for l in members], job)
+        n += len(members)
     return n
 
 
-def _run_ai(lesson_id: int, job: str) -> None:
-    lesson = db.lesson(lesson_id)
+def _run_ai(lesson_ids: list[int], job: str) -> None:
+    def status(**fields):
+        for lid in lesson_ids:
+            db.set_lesson(lid, **fields)
+
     try:
-        if not lesson or not lesson["transcript"]:
-            raise RuntimeError("这节课还没有文字稿")
         settings = config.load()
-        polished = lesson["polished"]
-        if job == "polish" or not polished:
-            db.set_lesson(lesson_id, ai_status="polishing")
-            keywords = [k for s in lesson.get("slides") or [] for k in s.get("keywords", [])]
-            polished, _ = llm.polish(settings, lesson["course_name"], lesson["transcript"], keywords)
-            db.set_lesson(lesson_id, polished=polished)
+        lessons = [db.lesson(lid) for lid in lesson_ids]
+        polished = []
+        for lesson in lessons:
+            if not lesson or not lesson["transcript"]:
+                raise RuntimeError("这节课还没有文字稿")
+            text = lesson["polished"]
+            if job == "polish" or not text:
+                db.set_lesson(lesson["id"], ai_status="polishing")
+                keywords = [k for s in lesson.get("slides") or [] for k in s.get("keywords", [])]
+                text, _ = llm.polish(settings, lesson["course_name"], lesson["transcript"], keywords)
+                db.set_lesson(lesson["id"], polished=text, ai_status="queued" if job == "digest" else None)
+            polished.append(text)
         if job == "digest":
-            db.set_lesson(lesson_id, ai_status="digesting")
-            _digest(lesson, polished, settings)
-        db.set_lesson(lesson_id, ai_status=None)
+            status(ai_status="digesting")
+            _digest(lessons, polished, settings)
+        status(ai_status=None)
     except Exception as e:
-        log.exception("LLM %s for %s failed", job, lesson_id)
-        db.set_lesson(lesson_id, ai_status="error", ai_error=str(e)[:500])
+        log.exception("LLM %s for %s failed", job, lesson_ids)
+        status(ai_status="error", ai_error=str(e)[:500])
 
 
-def _digest(lesson: dict, polished: list[dict], settings: dict) -> None:
-    # Platform summaries are kept; we write one only where there is none, or redo our own.
+def _digest(lessons: list[dict], polished: list[list[dict]], settings: dict) -> None:
+    # A single lesson keeps the platform's summary; we write one only where there is none, or
+    # redo our own. A class of several periods gets one summary of its own, as the platform
+    # summarises each period separately.
     want_summary = settings["llm"].get("summary", True) and (
-        not lesson["summary"] or lesson["summary_by"] == "llm")
-    out = llm.digest(settings, lesson["course_name"], polished, want_summary)
-    fields = {}
-    if out["points"] is not None:
-        fields["points"] = out["points"]
-    if out["summary"]:
-        fields.update(summary=out["summary"], summary_by="llm")
-    if fields:
-        db.set_lesson(lesson["id"], **fields)
+        len(lessons) > 1 or not lessons[0]["summary"] or lessons[0]["summary_by"] == "llm")
+    parts, starts = db.layout(lessons, polished)
+    out = llm.digest(settings, lessons[0]["course_name"], parts, want_summary, starts)
+    for i, lesson in enumerate(lessons):
+        fields = {}
+        if out["points"] is not None:
+            fields["points"] = out["points"][i]
+        if out["summary"]:
+            fields.update(summary=out["summary"][i], summary_by="llm")
+        if fields:
+            db.set_lesson(lesson["id"], **fields)
 
 
 def start() -> None:
@@ -151,8 +173,11 @@ def start() -> None:
         return
     _started = True
     db.reset_stuck()
-    for lid, job in db.ai_pending():
-        _ai.submit(_run_ai, lid, job)
+    pending = db.ai_pending()
+    for lid, _ in pending:
+        db.set_lesson(lid, ai_status=None)  # so enqueue_ai doesn't skip them as busy
+    for job in ("polish", "digest"):
+        enqueue_ai([lid for lid, j in pending if j == job], job)
     threading.Thread(target=_download_loop, name="relecture-download", daemon=True).start()
     threading.Thread(target=_transcribe_loop, name="relecture-transcribe", daemon=True).start()
     _wake_download.set()
