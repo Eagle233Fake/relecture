@@ -1,4 +1,5 @@
-"""OpenAI-compatible chat client: lesson key points and, where the platform has none, a summary."""
+"""OpenAI-compatible chat client: transcript polishing, course items and, where the platform
+has none, a summary."""
 
 from __future__ import annotations
 
@@ -180,3 +181,92 @@ def digest(settings: dict, course: str, segments: list[dict], want_summary: bool
                                  "end": end if end is not None else start})
         summary = {"overview": data.get("overview") or "", "sections": sections}
     return {"points": points, "summary": summary, "usage": usage}
+
+
+# ---------- transcript polishing ----------
+#
+# Speech recognition gets homophones, technical terms and punctuation wrong. The model fixes
+# the text line by line; each line keeps its own timestamps, so the reader, slides and key
+# points stay aligned. Lines go out in numbered chunks and come back by number; a line that is
+# missing or changed beyond recognition keeps its original text.
+
+POLISH_PROMPT = """下面是一节大学课程录音的语音识别结果，每行开头是编号。识别结果有错别字、同音字、专有名词错误和标点错误。
+
+课程：{course}
+{glossary}
+请逐行改正：
+- 改正错别字、同音字和识别错的专有名词，补全和改正标点。
+- 去掉没有意义的口头禅和重复的字词，比如“呃”“啊”“就是就是”，但保留老师说话的语气和意思。
+- 不要改写句子，不要总结，不要增加原文没有的内容，不要删掉有意义的内容。
+- 实在看不出原意的地方保持原样。
+- 每行单独改，不要把一行的内容挪到别的行，也不要合并或拆分行。
+
+按原来的编号逐行输出，格式是“编号|改好的文本”，每行一条，不要输出别的内容。
+
+{lines}"""
+
+CHUNK_LINES = 120  # ~3000 Chinese characters: short enough that the model doesn't drop lines
+
+
+def _glossary(keywords: list[str]) -> str:
+    words = list(dict.fromkeys(k.strip() for k in keywords if k and 1 < len(k.strip()) <= 20))[:80]
+    return f"这节课幻灯片上出现的词（可以用来改正专有名词）：{'、'.join(words)}\n" if words else ""
+
+
+def _plausible(old: str, new: str) -> bool:
+    """Reject a rewrite that kept too little of the line or grew it far beyond the original."""
+    if not new:
+        return False
+    if len(new) > len(old) * 1.6 + 10:
+        return False
+    common = sum(1 for ch in set(new) if ch in old)
+    return common >= max(1, len(set(new)) * 0.4)
+
+
+def polish(settings: dict, course: str, segments: list[dict], keywords: list[str],
+           workers: int = 2) -> tuple[list[dict], dict]:
+    """A copy of `segments` with corrected text, and stats: lines kept, changed, rejected, usage."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    glossary = _glossary(keywords)
+    chunks = [list(range(i, min(i + CHUNK_LINES, len(segments)))) for i in range(0, len(segments), CHUNK_LINES)]
+    c = client(settings)
+
+    def one(ids: list[int]) -> tuple[dict[int, str], dict]:
+        lines = "\n".join(f"{i}|{segments[i]['text']}" for i in ids)
+        r = c.chat.completions.create(
+            model=settings["llm"]["model"],
+            messages=[{"role": "user", "content": POLISH_PROMPT.format(course=course, glossary=glossary, lines=lines)}],
+            temperature=0.1,
+        )
+        out = {}
+        for line in (r.choices[0].message.content or "").splitlines():
+            m = re.match(r"\s*(\d+)\s*[|｜]\s*(.*)$", line)
+            if m and int(m.group(1)) in ids:
+                out[int(m.group(1))] = m.group(2).strip()
+        return out, (r.usage.model_dump() if r.usage else {})
+
+    fixed: dict[int, str] = {}
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    with ThreadPoolExecutor(workers) as pool:
+        for out, u in pool.map(one, chunks):
+            fixed.update(out)
+            for k in usage:
+                usage[k] += u.get(k) or 0
+
+    result, stats = [], {"lines": len(segments), "changed": 0, "missing": 0, "rejected": 0, "usage": usage}
+    rejected = []
+    for i, s in enumerate(segments):
+        new = fixed.get(i)
+        if new is None:
+            stats["missing"] += 1
+            new = s["text"]
+        elif not _plausible(s["text"], new):
+            stats["rejected"] += 1
+            rejected.append({"i": i, "old": s["text"], "new": new})
+            new = s["text"]
+        elif new != s["text"]:
+            stats["changed"] += 1
+        result.append({**s, "text": new})
+    log.info("polish %s: %s", course, stats)
+    return result, {**stats, "rejected_lines": rejected}

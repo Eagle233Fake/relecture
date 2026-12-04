@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS lessons (
     stage_started REAL,                        -- unix time the current download/transcription began
     points      TEXT,                          -- JSON: [{kind, start, text}] from the LLM
     summary_by  TEXT,                          -- platform | llm
-    ai_status   TEXT,                          -- queued | running | error; NULL when idle
+    polished    TEXT,                          -- JSON: transcript with LLM-corrected text, same timings
+    ai_job      TEXT,                          -- polish | digest: what the LLM lane was asked to do
+    ai_status   TEXT,                          -- queued | polishing | digesting | error; NULL when idle
     ai_error    TEXT,
     span_start  REAL,                          -- part of the recording our transcription covered,
     span_end    REAL,                          --   in seconds; NULL = the whole recording
@@ -69,11 +71,13 @@ def _migrate(c: sqlite3.Connection) -> None:
                       ("summary", "TEXT"), ("mindmap", "TEXT"),
                       ("want_local", "INTEGER NOT NULL DEFAULT 0"), ("stage_started", "REAL"),
                       ("span_start", "REAL"), ("span_end", "REAL"), ("points", "TEXT"),
-                      ("summary_by", "TEXT"), ("ai_status", "TEXT"), ("ai_error", "TEXT")):
+                      ("summary_by", "TEXT"), ("ai_status", "TEXT"), ("ai_error", "TEXT"),
+                      ("polished", "TEXT"), ("ai_job", "TEXT")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
     # Summaries saved before summary_by existed all came from the platform.
     c.execute("UPDATE lessons SET summary_by='platform' WHERE summary IS NOT NULL AND summary_by IS NULL")
+    c.execute("UPDATE lessons SET ai_job='digest' WHERE ai_status IS NOT NULL AND ai_job IS NULL")
     if "trim" not in {r[1] for r in c.execute("PRAGMA table_info(courses)")}:
         c.execute("ALTER TABLE courses ADD COLUMN trim INTEGER")
     c.commit()
@@ -112,8 +116,13 @@ def upsert_lesson(lesson: dict) -> None:
         )
 
 
+JSON_FIELDS = ("transcript", "polished", "slides", "summary", "mindmap", "points")
+
+
 def set_lesson(lesson_id: int, **fields) -> None:
-    for key in ("transcript", "slides", "summary", "mindmap", "points"):
+    if "transcript" in fields:
+        fields.setdefault("polished", None)  # a new transcript needs polishing again
+    for key in JSON_FIELDS:
         if key in fields and not isinstance(fields[key], (str, type(None))):
             fields[key] = json.dumps(fields[key], ensure_ascii=False)
     cols = ", ".join(f"{k}=?" for k in fields)
@@ -142,8 +151,8 @@ def courses() -> list[dict]:
 def lessons(course_id: int) -> list[dict]:
     rows = conn().execute(
         """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error,
-                  platform_text, source, stage_started, span_start, span_end, ai_status, ai_error,
-                  points IS NOT NULL AS has_points
+                  platform_text, source, stage_started, span_start, span_end, ai_job, ai_status, ai_error,
+                  points IS NOT NULL AS has_points, polished IS NOT NULL AS has_polished
            FROM lessons WHERE course_id=? ORDER BY begin_time""",
         (course_id,),
     ).fetchall()
@@ -159,7 +168,7 @@ def lesson(lesson_id: int) -> dict | None:
     if not r:
         return None
     d = dict(r)
-    for key in ("transcript", "slides", "summary", "mindmap", "points"):
+    for key in JSON_FIELDS:
         d[key] = json.loads(d[key]) if d[key] else None
     return d
 
@@ -176,9 +185,13 @@ def reset_stuck() -> None:
         c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1 AND want_local=0")
 
 
-def ai_pending() -> list[int]:
-    """Lessons whose key points were queued or running when the app last stopped."""
-    return [r[0] for r in conn().execute("SELECT id FROM lessons WHERE ai_status IN ('queued','running')")]
+AI_BUSY = ("queued", "polishing", "digesting")
+
+
+def ai_pending() -> list[tuple[int, str]]:
+    """Lessons queued for or in LLM work when the app last stopped, with the job asked for."""
+    return [(r[0], r[1] or "digest") for r in conn().execute(
+        "SELECT id, ai_job FROM lessons WHERE ai_status IN ('queued','polishing','digesting','running')")]
 
 
 def course_points(course_id: int) -> list[dict]:

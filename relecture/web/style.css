@@ -106,6 +106,9 @@ h1 { font-size: 20px; font-weight: 600; margin: 0 0 2px; }
 .notice[hidden] { display: none; }
 .toolbar .check { margin-left: auto; white-space: nowrap; display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
 .toolbar .check input { width: auto; margin: 0; }
+.seg { margin-left: auto; display: flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: transparent; color: var(--muted); }
+.seg button.on { background: var(--hover); color: var(--ink); }
 .empty { color: var(--muted); padding: 48px 0; }
 
 /* ---------- lesson table ---------- */

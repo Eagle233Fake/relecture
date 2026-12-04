@@ -141,12 +141,16 @@ function doneLabel(l) {
   return l.span_start > 0 ? "本机已转写（只含上课时间）" : "本机已转写（不含下课后）";
 }
 
-const AI_BUSY = ["queued", "running"];
+const AI_BUSY = ["queued", "polishing", "digesting"];
+const AI_JOB = { polish: "润色", digest: "提取课程事项" };
 
 function aiNote(l) {
-  if (AI_BUSY.includes(l.ai_status)) return `<span class="sub">，正在提取要点</span>`;
-  if (l.ai_status === "error") return `<span class="state-error">，要点提取失败</span>`;
-  return "";
+  const job = AI_JOB[l.ai_job] || AI_JOB.digest;
+  if (l.ai_status === "queued") return `<span class="sub">，等待${job}</span>`;
+  if (l.ai_status === "polishing") return `<span class="sub">，正在润色</span>`;
+  if (l.ai_status === "digesting") return `<span class="sub">，正在提取课程事项</span>`;
+  if (l.ai_status === "error") return `<span class="state-error">，${job}失败</span>`;
+  return l.has_polished ? `<span class="sub">，已润色</span>` : "";
 }
 
 function statusCell(l) {
@@ -200,7 +204,7 @@ function actions(l) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 2; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 3; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -223,14 +227,17 @@ async function viewCourse(id) {
   const course = courses.find((c) => c.id === id);
   const lessons = await api(`/courses/${id}/lessons`);
   const ready = lessons.filter((l) => l.has_video && ["new", "error"].includes(l.status));
-  const unpointed = lessons.filter((l) => l.status === "done" && !l.has_points && !AI_BUSY.includes(l.ai_status));
+  const idleDone = lessons.filter((l) => l.status === "done" && !AI_BUSY.includes(l.ai_status));
+  const unpolished = idleDone.filter((l) => !l.has_polished);
+  const unpointed = idleDone.filter((l) => !l.has_points);
   $("#main").innerHTML = `
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
       <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${ready.length}）</button>
-      <button id="pts" class="ghost" ${unpointed.length ? "" : "disabled"}>提取要点（${unpointed.length}）</button>
-      <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>要点汇总</button></a>
+      <button id="pol" class="ghost" ${unpolished.length ? "" : "disabled"}>润色（${unpolished.length}）</button>
+      <button id="pts" class="ghost" ${unpointed.length ? "" : "disabled"}>提取课程事项（${unpointed.length}）</button>
+      <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</button></a>
       <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
     <div class="notice" id="redo" hidden></div>
@@ -249,6 +256,10 @@ async function viewCourse(id) {
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue([+b.dataset.go], id)));
   $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = () => queue([+b.dataset.local], id, true)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
+  $("#pol").onclick = async () => {
+    await api("/polish", { method: "POST", body: { ids: unpolished.map((l) => l.id) } });
+    viewCourse(id);
+  };
   $("#pts").onclick = async () => {
     await api("/points", { method: "POST", body: { ids: unpointed.map((l) => l.id) } });
     viewCourse(id);
@@ -288,10 +299,15 @@ async function queue(ids, courseId, local = false) {
   viewCourse(courseId);
 }
 
+// Show the polished transcript when there is one, unless the reader switched to the original.
+let showOriginal = false;
+
 async function viewLesson(id, jumpTo = null) {
-  const l = await api(`/lessons/${id}`);
+  const [l, s] = await Promise.all([api(`/lessons/${id}`), api("/settings")]);
+  showOriginal = !!s.ui?.original;
   renderCourses(l.course_id);
-  const paras = paragraphs(l.transcript || []);
+  const original = showOriginal || !l.polished;
+  const paras = paragraphs((original ? l.transcript : l.polished) || []);
   const slides = [...(l.slides || [])].sort((a, b) => a.t - b.t);
   const sections = [...(l.summary?.sections || [])].sort((a, b) => a.start - b.start);
   let ci = 0;
@@ -314,23 +330,46 @@ async function viewLesson(id, jumpTo = null) {
   });
   const file = `${l.course_name}-${(l.begin_time || "").slice(0, 10)}.txt`;
   const busy = AI_BUSY.includes(l.ai_status);
+  const polishLabel = l.ai_status === "polishing" ? "正在润色…" : l.polished ? "重新润色" : "润色";
+  const ptsLabel = l.ai_status === "digesting" ? "正在提取…" : l.points ? "重新提取课程事项" : "提取课程事项";
+  const toggle = l.polished
+    ? `<div class="seg" role="group"><button type="button" data-original="0" class="${original ? "" : "on"}">润色后</button><button type="button" data-original="1" class="${original ? "on" : ""}">原始</button></div>`
+    : "";
   $("#main").innerHTML = `
     <div class="reader">
       <div class="head">
         <h1>${esc(l.course_name)}</h1>
-        <p class="sub">${fmtWhen(l)}，${l.source === "platform" ? "平台转写" : "本机转写"}</p>
+        <p class="sub">${fmtWhen(l)}，${l.source === "platform" ? "平台转写" : "本机转写"}${l.polished ? "，已润色" : ""}</p>
         ${l.summary?.overview ? `<p class="overview">${esc(l.summary.overview)}</p>` : ""}
-        <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
-          <button class="ghost" id="pts" ${busy ? "disabled" : ""}>${busy ? "正在提取要点…" : l.points ? "重新提取要点" : "提取要点"}</button></div>
+        <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
+          <button class="ghost" id="pol" ${busy ? "disabled" : ""}>${polishLabel}</button>
+          <button class="ghost" id="pts" ${busy ? "disabled" : ""}>${ptsLabel}</button>${toggle}</div>
         ${l.ai_status === "error" ? `<p class="state-error">${esc(l.ai_error)}${/Key/.test(l.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
         ${l.points ? pointsBlock(l.points) : ""}
       </div>
       ${body}
     </div>`;
+  $("#pol").onclick = async () => {
+    await api("/polish", { method: "POST", body: { ids: [id] } });
+    viewLesson(id);
+  };
   $("#pts").onclick = async () => {
     await api("/points", { method: "POST", body: { ids: [id] } });
     viewLesson(id);
   };
+  $("#main").querySelectorAll("[data-original]").forEach((b) => (b.onclick = async () => {
+    const want = b.dataset.original === "1";
+    if (want === original) return;
+    // Keep the paragraph at the top of the screen in view: the two texts differ in length.
+    const rowsBefore = [...$("#main").querySelectorAll(".row[data-t]")];
+    const top = rowsBefore[0]?.getBoundingClientRect().top < 0 ? rowsBefore.find((r) => r.getBoundingClientRect().bottom > 0) : null;
+    await api("/settings", { method: "PUT", body: { ui: { original: want } } });
+    await viewLesson(id);
+    if (top) {
+      const rows = [...$("#main").querySelectorAll(".row[data-t]")];
+      (rows.filter((r) => +r.dataset.t <= +top.dataset.t).pop() || rows[0])?.scrollIntoView({ block: "start" });
+    }
+  }));
   $("#main").querySelectorAll("[data-jump]").forEach((a) => (a.onclick = (e) => {
     e.preventDefault();
     jump(+a.dataset.jump);
@@ -424,8 +463,8 @@ async function viewSettings() {
         <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
         <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
         <div class="field"><label>概要</label>
-          <div class="radio"><label><input type="checkbox" name="llm.summary" ${s.llm.summary ? "checked" : ""}>平台没有概要的课，提取要点时一起生成</label></div></div>
-        <div class="field"><label>要点</label>
+          <div class="radio"><label><input type="checkbox" name="llm.summary" ${s.llm.summary ? "checked" : ""}>平台没有概要的课，提取课程事项时一起生成</label></div></div>
+        <div class="field"><label>课程事项</label>
           <div class="radio">${KINDS.map(([k, label]) => `<label><input type="checkbox" name="llm.kind" value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</label>`).join("")}</div></div>
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
       </section>

@@ -36,7 +36,9 @@ DEFAULTS: dict = {
         "model": "whisper-1",
         "trim_to_class": False,  # skip the recording's minutes outside class time
     },
-    "ui": {"seen_intro": 0},  # version of the course-page explainer last shown
+    # seen_intro: version of the course-page explainer last shown; original: show the
+    # recognizer's transcript instead of the polished one
+    "ui": {"seen_intro": 0, "original": False},
 }
 
 SECRET_FIELDS = {("llm", "api_key"), ("asr", "api_key")}

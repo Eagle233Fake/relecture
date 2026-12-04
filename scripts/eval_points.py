@@ -1,5 +1,7 @@
 """Check key-point extraction on real lessons.
 
+    uv run python scripts/eval_points.py polish NAME   # polish every transcript (saved to the database)
+    uv run python scripts/eval_points.py polished NAME # rejected lines and a sample of changes
     uv run python scripts/eval_points.py run NAME      # extract points for every transcribed lesson
     uv run python scripts/eval_points.py review NAME   # each point with the transcript around it
     uv run python scripts/eval_points.py misses NAME   # keyword hits with no point nearby
@@ -45,6 +47,51 @@ def _context(segments: list[dict], t: float, before: float = 15, after: float = 
     return "".join(s["text"] for s in segments if t - before <= s["start"] <= t + after)
 
 
+def polish(name: str) -> None:
+    settings = config.load()
+    lessons = [l for l in _lessons() if not l["polished"]]
+
+    def one(l: dict) -> tuple[int, dict]:
+        t = time.time()
+        try:
+            keywords = [k for s in l.get("slides") or [] for k in s.get("keywords", [])]
+            out, stats = llm.polish(settings, l["course_name"], l["transcript"], keywords)
+            db.set_lesson(l["id"], polished=out)
+            print(l["id"], {k: v for k, v in stats.items() if k != "rejected_lines"}, flush=True)
+            return l["id"], {**stats, "seconds": round(time.time() - t)}
+        except Exception as e:
+            print(l["id"], "ERROR", e, flush=True)
+            return l["id"], {"error": str(e)}
+
+    with ThreadPoolExecutor(2) as pool:  # x2 requests each: stays under ChatECNU's limit of 5
+        results = dict(pool.map(one, lessons))
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"{name}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    ok = [r for r in results.values() if "error" not in r]
+    tin = sum(r["usage"]["prompt_tokens"] for r in ok)
+    tout = sum(r["usage"]["completion_tokens"] for r in ok)
+    print(f"{len(ok)}/{len(results)} lessons; lines {sum(r['lines'] for r in ok)}, "
+          f"changed {sum(r['changed'] for r in ok)}, missing {sum(r['missing'] for r in ok)}, "
+          f"rejected {sum(r['rejected'] for r in ok)}; {tin} in + {tout} out tokens")
+
+
+def polished(name: str, sample: str = "40") -> None:
+    import random
+
+    results = _load(name)
+    for lid, r in results.items():
+        for x in r.get("rejected_lines") or []:
+            print(f"REJECTED {lid}#{x['i']}\n  原：{x['old']}\n  改：{x['new']}")
+    pairs = []
+    for l in _lessons():
+        for a, b in zip(l["transcript"], l["polished"] or []):
+            if a["text"] != b["text"]:
+                pairs.append((l["id"], a["text"], b["text"]))
+    random.seed(1)
+    for lid, a, b in random.sample(pairs, min(int(sample), len(pairs))):
+        print(f"CHANGED {lid}\n  原：{a}\n  改：{b}")
+
+
 def run(name: str) -> None:
     settings = config.load()
     settings["llm"]["kinds"] = list(llm.KINDS)
@@ -53,7 +100,7 @@ def run(name: str) -> None:
     def one(l: dict) -> tuple[int, dict]:
         t = time.time()
         try:
-            out = llm.digest(settings, l["course_name"], l["transcript"], want_summary=False)
+            out = llm.digest(settings, l["course_name"], l["polished"] or l["transcript"], want_summary=False)
             return l["id"], {"points": out["points"], "usage": out["usage"], "seconds": round(time.time() - t)}
         except Exception as e:
             return l["id"], {"error": str(e)}
@@ -87,7 +134,7 @@ def review(name: str) -> None:
             print("  ERROR", r["error"])
         for p in pts:
             print(f"  [{p['kind']}] {_ts(p['start'])} {p['text']}")
-            print(f"      原文：{_context(l['transcript'], p['start'])[:240]}")
+            print(f"      原文：{_context(l['polished'] or l['transcript'], p['start'])[:240]}")
 
 
 def misses(name: str) -> None:
@@ -96,7 +143,8 @@ def misses(name: str) -> None:
     for l in _lessons():
         pts = (results.get(l["id"]) or {}).get("points") or []
         hits, last = [], -1e9
-        for s in l["transcript"]:
+        text = l["polished"] or l["transcript"]
+        for s in text:
             if CUES.search(s["text"]) and s["start"] - last > 30:  # one cue per half minute
                 hits.append(s)
                 last = s["start"]
@@ -105,7 +153,7 @@ def misses(name: str) -> None:
             if any(abs(p["start"] - h["start"]) <= NEAR for p in pts):
                 covered += 1
                 continue
-            print(f"{l['id']} {l['course_name'][:8]} {_ts(h['start'])}  {_context(l['transcript'], h['start'], 10, 30)[:200]}")
+            print(f"{l['id']} {l['course_name'][:8]} {_ts(h['start'])}  {_context(text, h['start'], 10, 30)[:200]}")
     print(f"\n{covered}/{total} cue spots have a point within {NEAR}s")
 
 
@@ -131,4 +179,5 @@ def compare(a: str, b: str) -> None:
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
-    {"run": run, "review": review, "misses": misses, "compare": compare}[cmd](*args)
+    {"polish": polish, "polished": polished, "run": run, "review": review, "misses": misses,
+     "compare": compare}[cmd](*args)

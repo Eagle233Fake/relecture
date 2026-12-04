@@ -123,11 +123,13 @@ def lesson(lesson_id: int):
 
 
 @app.get("/api/lessons/{lesson_id}/transcript.txt", response_class=PlainTextResponse)
-def transcript_txt(lesson_id: int):
+def transcript_txt(lesson_id: int, original: bool = False):
+    """The polished text when there is one, unless `original` asks for the recognizer's."""
     d = db.lesson(lesson_id)
     if not d or not d["transcript"]:
         raise HTTPException(404)
-    return "\n".join(f"[{_ts(s['start'])}] {s['text']}" for s in d["transcript"])
+    segments = d["transcript"] if original or not d["polished"] else d["polished"]
+    return "\n".join(f"[{_ts(s['start'])}] {s['text']}" for s in segments)
 
 
 class Ids(BaseModel):
@@ -141,9 +143,15 @@ def transcribe(body: Ids):
     return {"queued": len(body.ids)}
 
 
+@app.post("/api/polish")
+def polish(body: Ids):
+    return {"queued": jobs.enqueue_ai(body.ids, "polish")}
+
+
 @app.post("/api/points")
 def points(body: Ids):
-    return {"queued": jobs.enqueue_ai(body.ids)}
+    """Course items (and a summary where the platform has none); polishes first if needed."""
+    return {"queued": jobs.enqueue_ai(body.ids, "digest")}
 
 
 def _shown(points: list[dict] | None) -> list[dict] | None:
