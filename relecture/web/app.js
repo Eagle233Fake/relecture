@@ -336,16 +336,16 @@ function confirmBox(text, ok) {
 
 // What switching a period to the other version will do, said before it happens.
 function switchText(l, to, auto) {
-  const rest = auto ? "，整堂课的课程事项和概括会重新生成。" : "。之后点“整理”可以重新生成整堂课的课程事项和概括。";
+  const rest = auto ? "，这次课的课程事项和概括会重新生成。" : "。点“整理”可以重新生成这次课的课程事项和概括。";
   if (to === "platform") {
-    return [`切换到线上文字稿后，这一节显示平台的原文和概要${rest}`, "切换"];
+    return [`切换后，这一节显示平台的原文和概要${rest}`, "切换"];
   }
   if (!l.has_local) {
-    const then = auto ? "转写完会自动润色、生成这一节的概要，并重新生成整堂课的课程事项和概括。" : "转写完再点“整理”，可以润色、生成概要和课程事项。";
-    return [`这一节还没有本机转写，需要先在本机转写，要几分钟。${then}`, "开始转写"];
+    const then = auto ? "转写完会自动润色、写概要，再重新生成这次课的课程事项和概括。" : "转写完点“整理”，润色、写概要并提取课程事项。";
+    return [`这一节还没有本机转写，要先转写，需要几分钟。${then}`, "开始转写"];
   }
-  const what = auto ? "这一节会显示润色后的本机文字稿和它的概要（还没有的会生成）" : "这一节会显示本机转写的文字稿";
-  return [`切换到本机转写后，${what}${rest}`, "切换"];
+  const what = auto ? "这一节显示润色后的本机文字稿和概要，还没有的会先生成" : "这一节显示本机转写的文字稿";
+  return [`切换后，${what}${rest}`, "切换"];
 }
 
 async function queue(ids, courseId) {
@@ -450,7 +450,7 @@ async function viewLesson(id, jumpTo = null) {
       ${body}
     </div>`;
   $("#org").onclick = async () => {
-    if (organized && !(await confirmBox("重新生成这次课的概要、课程事项和整堂课概括。润色过的文字稿保留。", "重新整理"))) return;
+    if (organized && !(await confirmBox("重新生成这次课的概要、课程事项和概括，润色过的文字稿不变。", "重新整理"))) return;
     await api("/organize", { method: "POST", body: { ids, redo: !!organized } });
     viewLesson(id);
   };
