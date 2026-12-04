@@ -36,8 +36,13 @@ const fmtDate = (s) => (s ? s.slice(5, 16) : "");
 let session = { logged_in: false, logging_in: false };
 
 async function loadSession() {
-  session = await api("/session");
+  clearTimeout(loadSession.timer);
   const el = $("#session");
+  try {
+    session = await api("/session");
+  } catch {
+    session = { logged_in: false, logging_in: false, offline: true };
+  }
   $("#sync").hidden = !session.logged_in;
   if (session.logged_in) {
     el.innerHTML = `已登录 <a href="#" id="logout">退出</a>`;
@@ -48,7 +53,11 @@ async function loadSession() {
     };
   } else if (session.logging_in) {
     el.textContent = "等待登录…";
-    setTimeout(loadSession, 2000);
+    loadSession.timer = setTimeout(loadSession, 2000);
+  } else if (session.offline) {
+    el.innerHTML = `连不上课程平台 <button class="ghost" id="retry">重试</button>`;
+    $("#retry").onclick = loadSession;
+    loadSession.timer = setTimeout(loadSession, 15000);
   } else {
     el.innerHTML = `<button id="login">登录</button>`;
     $("#login").onclick = async () => {

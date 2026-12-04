@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,7 +51,10 @@ async def session():
         # Checking would try a silent refresh in a hidden window while the user is signing in
         # in the visible one; leaving the SSO pages mid-exchange can undo their login.
         return {"logged_in": False, "logging_in": True}
-    return {"logged_in": await asyncio.to_thread(ecnu.check), "logging_in": False}
+    try:
+        return {"logged_in": await asyncio.to_thread(ecnu.check), "logging_in": False}
+    except httpx.HTTPError:
+        return {"logged_in": False, "logging_in": False, "offline": True}
 
 
 @app.post("/api/login")
