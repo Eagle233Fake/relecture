@@ -29,12 +29,27 @@ def _port() -> int:
     raise RuntimeError("no free port")
 
 
+def _preload() -> None:
+    """Load the modules the LLM client pulls in lazily on first use. A packaged app reads
+    modules out of its own executable; if `brew upgrade` replaces the app while it runs, a
+    first import after that reads the new file at the old offsets and fails with a zlib error.
+    Building one client at startup gets them all loaded while the file is still ours."""
+    try:
+        from openai import OpenAI
+
+        OpenAI(api_key="-", base_url="http://127.0.0.1:9").close()
+    except Exception:
+        logging.getLogger("relecture").exception("preloading the LLM client failed")
+
+
 def run() -> None:
     logging.basicConfig(
         filename=DATA_DIR / "relecture.log", level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
     from .app import app
+
+    _preload()
 
     port = _port()
     # Bind to localhost only: the server holds a logged-in school session.

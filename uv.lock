@@ -892,7 +892,7 @@ wheels = [
 
 [[package]]
 name = "relecture"
-version = "0.4.10"
+version = "0.4.11"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
