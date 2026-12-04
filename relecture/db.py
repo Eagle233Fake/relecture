@@ -121,7 +121,8 @@ JSON_FIELDS = ("transcript", "polished", "slides", "summary", "mindmap", "points
 
 
 def set_lesson(lesson_id: int, **fields) -> None:
-    if "transcript" in fields:
+    new_text = "transcript" in fields
+    if new_text:
         fields.setdefault("polished", None)  # a new transcript needs polishing again
     for key in JSON_FIELDS:
         if key in fields and not isinstance(fields[key], (str, type(None))):
@@ -131,6 +132,24 @@ def set_lesson(lesson_id: int, **fields) -> None:
         c.execute(
             f"UPDATE lessons SET {cols}, updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (*fields.values(), lesson_id),
+        )
+    if new_text:
+        _class_stale(lesson_id)
+
+
+def _class_stale(lesson_id: int) -> None:
+    """Course items and our summary cover a whole class; when one lesson's transcript changes
+    they are dropped for every lesson of the class, so the class counts as not extracted.
+    Platform summaries belong to their own lesson and stay."""
+    ids = class_of(lesson_id)
+    marks = ",".join("?" * len(ids))
+    with tx() as c:
+        c.execute(
+            f"""UPDATE lessons SET points=NULL,
+                   summary=CASE WHEN summary_by='llm' THEN NULL ELSE summary END,
+                   summary_by=CASE WHEN summary_by='llm' THEN NULL ELSE summary_by END
+                WHERE id IN ({marks})""",
+            ids,
         )
 
 

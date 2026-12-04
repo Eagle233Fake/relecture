@@ -227,7 +227,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 4; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 5; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -333,10 +333,10 @@ function replaceOk(ls, local) {
   const done = ls.filter((l) => l.status === "done");
   if (!done.length) return Promise.resolve(true);
   const d = $("#confirm");
-  const polished = done.some((l) => l.has_polished) ? "，润色要重新做" : "";
+  const redo = done.some((l) => l.has_points) ? "，这次课的课程事项要重新提取" : "";
   d.querySelector("p").textContent = local
-    ? `每节课只保留一份文字稿。本机转写完成后会替换平台文字稿${polished}。平台文字稿之后可以再导入。`
-    : `每节课只保留一份文字稿。导入后会替换本机转写的文字稿${polished}。本机文字稿要重新转写才能找回。`;
+    ? `每节课只保留一份文字稿。本机转写完成后会替换平台文字稿${redo}。平台文字稿之后可以再导入。`
+    : `每节课只保留一份文字稿。导入后会替换本机转写的文字稿${redo}。本机文字稿要重新转写才能找回。`;
   d.querySelector("[value=ok]").textContent = local ? "本机转写" : "导入";
   d.returnValue = "";
   d.showModal();

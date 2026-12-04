@@ -73,6 +73,7 @@ def _import_platform(lesson_id: int) -> None:
         db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), mindmap=mindmap, **_summary_fields(lesson_id, summary))
         db.set_lesson(lesson_id, status="done", progress=1, source="platform",
                       transcript=transcribe.tidy(segments))
+        _auto_polish(lesson_id)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
     except Exception as e:
@@ -94,6 +95,14 @@ def _summary_fields(lesson_id: int, platform_summary: dict | None) -> dict:
 # Everything the LLM produces works from the polished transcript: recognition errors
 # ("机械翻译" for 机器翻译, garbled course terms) otherwise turn into wrong items. A
 # "digest" job therefore polishes first when the lesson has no polished text yet.
+
+
+def _auto_polish(lesson_id: int) -> None:
+    """A new transcript is polished right away when a model is set up. Course items are not
+    extracted automatically: the transcript change has marked them for extraction again."""
+    llm_settings = config.load()["llm"]
+    if llm_settings.get("base_url") and llm_settings.get("api_key"):
+        enqueue_ai([lesson_id], "polish")
 
 
 def enqueue_ai(lesson_ids: list[int], job: str = "digest") -> int:
@@ -340,6 +349,7 @@ def _transcribe(lesson_id: int) -> None:
         # The transcript is what we keep; a lecture's audio is ~20 MB. On failure the audio
         # stays, so a retry skips the download.
         audio.unlink(missing_ok=True)
+        _auto_polish(lesson_id)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
     except Exception as e:
