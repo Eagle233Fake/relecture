@@ -62,7 +62,7 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
     win.events.closed += lambda *_: closed.set()
     try:
         deadline = time.monotonic() + (25 if hidden else timeout_s)
-        nudge_after, last_url = 0.0, ""
+        nudge_after, last_url, nudged, seen = 0.0, "", False, ""
         while time.monotonic() < deadline:
             if closed.is_set():
                 raise NotLoggedIn("登录窗口被关闭")
@@ -70,6 +70,10 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
                 url = win.get_current_url() or ""
             except Exception:
                 url = ""  # still loading
+            page = url.split("?")[0].split("#")[0]  # never log tickets or query strings
+            if page != seen:
+                seen = page
+                log.info("login window%s at %s", " (hidden)" if hidden else "", page)
             if url.startswith(UI):
                 jwt = win.evaluate_js(f"sessionStorage.getItem('{JWT_KEY}')")
                 if jwt:
@@ -84,10 +88,13 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
                 # service redirect, and stays on /cas-success/?ticket=... Jumping away
                 # during the ticket exchange logs the user out, so wait until the URL has
                 # sat still for a few seconds, then open the platform again.
+                # Only once per attempt: if leaving does cut the exchange short, retrying on a
+                # timer would send the user back to the password page again and again.
                 if url != last_url:
-                    last_url, nudge_after = url, time.monotonic() + 4
-                elif time.monotonic() > nudge_after:
-                    nudge_after = time.monotonic() + 30
+                    last_url, nudge_after = url, time.monotonic() + 10
+                elif not nudged and time.monotonic() > nudge_after:
+                    nudged = True
+                    log.info("login window stuck on sso-self, reopening the platform")
                     win.load_url(HOME)
             time.sleep(1)
         raise NeedInteractive() if hidden else NotLoggedIn("登录超时")
