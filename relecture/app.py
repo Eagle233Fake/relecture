@@ -118,6 +118,7 @@ def lesson(lesson_id: int):
     if not d:
         raise HTTPException(404)
     d.pop("audio_path", None)
+    d["points"] = _shown(d["points"])
     return d
 
 
@@ -145,9 +146,20 @@ def points(body: Ids):
     return {"queued": jobs.enqueue_ai(body.ids)}
 
 
+def _shown(points: list[dict] | None) -> list[dict] | None:
+    """Points of the kinds chosen in settings."""
+    if points is None:
+        return None
+    kinds = set(config.load()["llm"].get("kinds") or [])
+    return [p for p in points if p["kind"] in kinds]
+
+
 @app.get("/api/courses/{course_id}/points")
 def course_points(course_id: int):
-    return db.course_points(course_id)
+    out = db.course_points(course_id)
+    for l in out:
+        l["points"] = _shown(l["points"])
+    return out
 
 
 @app.post("/api/courses/{course_id}/refresh")

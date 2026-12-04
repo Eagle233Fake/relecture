@@ -23,7 +23,11 @@ for d in (DATA_DIR, AUDIO_DIR):
 CHATECNU_BASE_URL = "https://chat.ecnu.edu.cn/open/api/v1"
 
 DEFAULTS: dict = {
-    "llm": {"base_url": CHATECNU_BASE_URL, "api_key": "", "model": "ecnu-plus"},
+    "llm": {
+        "base_url": CHATECNU_BASE_URL, "api_key": "", "model": "ecnu-plus",
+        "summary": True,  # write a summary for lessons the platform has none for
+        "kinds": ["考勤", "互动", "作业", "考试", "通知"],  # which key points to look for
+    },
     "asr": {
         "mode": "local",  # local | api
         "local_model": "mlx-community/whisper-large-v3-turbo",

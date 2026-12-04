@@ -110,9 +110,13 @@ def _digest(lesson_id: int) -> None:
             raise RuntimeError("这节课还没有文字稿")
         db.set_lesson(lesson_id, ai_status="running")
         # Platform summaries are kept; we write one only where there is none, or redo our own.
-        want_summary = not lesson["summary"] or lesson["summary_by"] == "llm"
-        out = llm.digest(config.load(), lesson["course_name"], lesson["transcript"], want_summary)
-        fields = {"points": out["points"], "ai_status": None}
+        settings = config.load()
+        want_summary = settings["llm"].get("summary", True) and (
+            not lesson["summary"] or lesson["summary_by"] == "llm")
+        out = llm.digest(settings, lesson["course_name"], lesson["transcript"], want_summary)
+        fields = {"ai_status": None}
+        if out["points"] is not None:
+            fields["points"] = out["points"]
         if out["summary"]:
             fields.update(summary=out["summary"], summary_by="llm")
         db.set_lesson(lesson_id, **fields)

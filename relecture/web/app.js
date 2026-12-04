@@ -358,6 +358,7 @@ const fmtDay = (l) => {
 };
 
 const KIND_ORDER = ["作业", "考试", "考勤", "互动", "通知"];
+const KINDS = [["考勤", "考勤点名"], ["互动", "课堂互动"], ["作业", "作业要求"], ["考试", "考试"], ["通知", "课程通知"]];
 
 function pointsBlock(points) {
   if (!points.length) return `<p class="sub">这节课没有提到考勤、作业、考试等事项。</p>`;
@@ -422,6 +423,10 @@ async function viewSettings() {
         <div class="field"><label>API Key</label><input name="llm.api_key" type="password" autocomplete="off" placeholder="${keyPh(s.llm.has_key)}"></div>
         <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
         <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
+        <div class="field"><label>概要</label>
+          <div class="radio"><label><input type="checkbox" name="llm.summary" ${s.llm.summary ? "checked" : ""}>平台没有概要的课，提取要点时一起生成</label></div></div>
+        <div class="field"><label>要点</label>
+          <div class="radio">${KINDS.map(([k, label]) => `<label><input type="checkbox" name="llm.kind" value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</label>`).join("")}</div></div>
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
       </section>
       <button type="submit">保存</button>
@@ -459,6 +464,9 @@ async function viewSettings() {
       out[sec][key] = v;
     });
     out.asr.trim_to_class = f["asr.trim_to_class"].checked; // unchecked boxes are left out of FormData
+    out.llm.summary = f["llm.summary"].checked;
+    out.llm.kinds = [...f.querySelectorAll('[name="llm.kind"]:checked')].map((c) => c.value);
+    delete out.llm.kind;
     return out;
   };
   f.onsubmit = async (e) => {
