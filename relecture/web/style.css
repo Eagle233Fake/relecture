@@ -152,6 +152,9 @@ form.settings section { margin-bottom: 32px; }
 form.settings h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 .field { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 12px; margin-bottom: 10px; }
 .field > label { color: var(--muted); }
+.field .hint { margin: -4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.field .hint a { color: var(--board); }
+.field[hidden] { display: none; }
 .radio { display: flex; gap: 18px; }
 .radio label { display: flex; gap: 6px; align-items: center; }
 .radio input { width: auto; accent-color: var(--board); }

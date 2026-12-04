@@ -6,7 +6,7 @@
 
 - OpenAI 兼容 base URL：`https://chat.ecnu.edu.cn/open/api/v1`
 - Anthropic 兼容 base URL：`https://chat.ecnu.edu.cn/open/api/anthropic`
-- Key 在平台“我的令牌”页面申请
+- Key 在平台“我的令牌”页面申请：用学校账号登录 chat.ecnu.edu.cn，点左下角头像，选“我的令牌”（[授权方式](https://developer.ecnu.edu.cn/vitepress/llm/authorization.html)）
 - 对话模型：`ecnu-max`（旗舰，512K 上下文，可开思考）、`ecnu-plus`（通用，256K 上下文）
 
 ## 对 Relecture 的影响

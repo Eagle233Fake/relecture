@@ -345,6 +345,7 @@ async function viewSettings() {
           </select></div>
         <div class="field"><label>Base URL</label><input name="llm.base_url" value="${esc(s.llm.base_url)}"></div>
         <div class="field"><label>API Key</label><input name="llm.api_key" type="password" autocomplete="off" placeholder="${keyPh(s.llm.has_key)}"></div>
+        <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
         <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
       </section>
@@ -364,6 +365,7 @@ async function viewSettings() {
     const cur = f["llm.base_url"].value;
     const opt = [...preset.options].find((o) => o.value && o.value.split("|")[0] === cur);
     preset.value = opt ? opt.value : "";
+    $("#ecnu-key").hidden = !cur.startsWith("https://chat.ecnu.edu.cn/");
   };
   matchPreset();
   preset.onchange = () => {
@@ -371,6 +373,7 @@ async function viewSettings() {
     const [url, model] = preset.value.split("|");
     f["llm.base_url"].value = url;
     f["llm.model"].value = model;
+    matchPreset();
   };
   f["llm.base_url"].oninput = matchPreset;
 
