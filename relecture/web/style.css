@@ -203,6 +203,10 @@ dialog#intro dd { margin: 2px 0 0; color: var(--muted); }
 dialog#intro dd ul { margin: 4px 0; padding-left: 1.2em; }
 dialog#intro { max-height: 85vh; overflow-y: auto; }
 dialog#intro form { margin-top: 20px; text-align: right; }
+dialog#confirm { max-width: 380px; border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 24px; background: var(--paper); color: var(--ink); }
+dialog#confirm::backdrop { background: rgb(0 0 0 / 0.3); }
+dialog#confirm p { margin: 0; line-height: 1.6; }
+dialog#confirm form { margin-top: 20px; display: flex; gap: 8px; justify-content: flex-end; }
 
 .points { list-style: none; padding: 0; margin: 4px 0 20px; max-width: 46em; }
 .points li { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); line-height: 1.7; }

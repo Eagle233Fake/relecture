@@ -200,7 +200,9 @@ function actions(l) {
   const from = l.source || "local";
   const off = (b) => (b ? "" : "disabled");
   const view = done ? `<a href="#/lesson/${l.id}"><button class="ghost">查看</button></a>` : "";
-  return `${view}<button class="ghost" data-go="${l.id}" ${off(idle && l.platform_text && !(done && from === "platform"))}>导入</button><button class="ghost" data-local="${l.id}" ${off(idle && !(done && from === "local"))}>本机转写</button>`;
+  // Importing is the quick way when the platform has a transcript, so it's the filled button.
+  const suggest = l.platform_text && !done ? "" : "ghost";
+  return `${view}<button class="${suggest}" data-go="${l.id}" ${off(idle && l.platform_text && !(done && from === "platform"))}>导入</button><button class="ghost" data-local="${l.id}" ${off(idle && !(done && from === "local"))}>本机转写</button>`;
 }
 
 let introChecked = false;
@@ -253,8 +255,13 @@ async function viewCourse(id) {
         )
         .join("")}</tbody>
     </table>`;
-  $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue([+b.dataset.go], id)));
-  $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = () => queue([+b.dataset.local], id, true)));
+  const byId = Object.fromEntries(lessons.map((l) => [l.id, l]));
+  $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = async () => {
+    if (await replaceOk(byId[b.dataset.go], false)) queue([+b.dataset.go], id);
+  }));
+  $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = async () => {
+    if (await replaceOk(byId[b.dataset.local], true)) queue([+b.dataset.local], id, true);
+  }));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
   $("#pol").onclick = async () => {
     await api("/polish", { method: "POST", body: { ids: unpolished.map((l) => l.id) } });
@@ -292,6 +299,20 @@ async function viewCourse(id) {
   } else {
     loadCourses().then(() => renderCourses(id));
   }
+}
+
+// Each lesson keeps one transcript. Getting the other kind replaces it, so ask first.
+function replaceOk(l, local) {
+  if (l.status !== "done") return Promise.resolve(true);
+  const d = $("#confirm");
+  const polished = l.has_polished ? "，润色要重新做" : "";
+  d.querySelector("p").textContent = local
+    ? `每节课只保留一份文字稿。本机转写完成后会替换平台文字稿${polished}。平台文字稿之后可以再导入。`
+    : `每节课只保留一份文字稿。导入后会替换本机转写的文字稿${polished}。本机文字稿要重新转写才能找回。`;
+  d.querySelector("[value=ok]").textContent = local ? "本机转写" : "导入";
+  d.returnValue = "";
+  d.showModal();
+  return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "ok"), { once: true }));
 }
 
 async function queue(ids, courseId, local = false) {
