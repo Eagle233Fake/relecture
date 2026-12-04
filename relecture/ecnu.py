@@ -136,25 +136,34 @@ def _cookies(win) -> list[dict]:
 
 _refresh_lock = threading.Lock()
 _refreshed_at = 0.0
+_needs_password = False  # a silent refresh found the SSO session gone; only a real login helps
 
 
 def refresh() -> bool:
     """Try to get a fresh JWT from the saved SSO session, without showing a window.
     Several API threads may hit an expired JWT at once; only one of them refreshes."""
-    global _refreshed_at
+    global _refreshed_at, _needs_password
     with _refresh_lock:
+        if _needs_password:
+            return False
         if time.monotonic() - _refreshed_at < 60:
             return True
         try:
             login(hidden=True)
             _refreshed_at = time.monotonic()
             return True
+        except NeedInteractive:
+            log.info("silent refresh failed: SSO wants a password")
+            _needs_password = True
+            return False
         except Exception as e:
             log.info("silent refresh failed: %r", e)
             return False
 
 
 def _save_session(jwt: str, cookies: list[dict]) -> None:
+    global _needs_password
+    _needs_password = False
     cookies = [c for c in cookies if c["domain"].lstrip(".").endswith("ecnu.edu.cn")]
     SESSION_PATH.write_text(json.dumps({"jwt": jwt, "state": {"cookies": cookies}}))
     SESSION_PATH.chmod(0o600)

@@ -647,7 +647,9 @@ function route() {
 window.addEventListener("hashchange", route);
 (async () => {
   await loadCourses();
-  await loadSession();
+  // Not awaited: when the saved login has expired, the check first tries a silent renewal,
+  // which can take a while. The page shouldn't wait for it.
+  loadSession();
   route();
   loadQueue();
 })();
