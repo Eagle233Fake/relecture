@@ -179,6 +179,8 @@ def _run_organize(ids: list[int], redo: bool) -> None:
                 db.set_lesson(l["id"], points=pts, class_summary=overview)
         for l in lessons:
             db.set_lesson(l["id"], ai_status=None)
+        if settings["llm"].get("auto", True):
+            course_overview(lessons[0]["course_id"])
     except Exception as e:
         log.exception("organizing %s failed", ids)
         for l in lessons:
@@ -188,6 +190,38 @@ def _run_organize(ids: list[int], redo: bool) -> None:
         _again.discard(ids[0])
     if again:
         organize(ids)
+
+
+# The course overview sums up the course's requirements (grading, exams, attendance, the
+# teacher's habits) from the course items of all its classes. It is written once every class
+# with a recording has items; with automatic organizing on, again whenever they change.
+
+
+def course_overview(course_id: int, force: bool = False) -> bool:
+    """Queue the course overview if every class has course items, nothing in the course is
+    still being fetched or organized, and the items changed since the last one (or `force`)."""
+    row = db.conn().execute("SELECT overview_sig, overview_status FROM courses WHERE id=?", (course_id,)).fetchone()
+    if not row or row["overview_status"] == "busy":
+        return False
+    _, missing, sig = db.course_items(course_id)
+    if missing or (not force and sig == row["overview_sig"]):
+        return False
+    if any(l["status"] in RUNNING or l["ai_status"] in db.AI_BUSY for l in db.lessons(course_id)):
+        return False
+    db.set_course(course_id, overview_status="busy", overview_error=None)
+    _ai.submit(_run_course_overview, course_id)
+    return True
+
+
+def _run_course_overview(course_id: int) -> None:
+    try:
+        name = db.conn().execute("SELECT name FROM courses WHERE id=?", (course_id,)).fetchone()[0]
+        classes, _, sig = db.course_items(course_id)
+        out = llm.course_overview(config.load(), name, classes)
+        db.set_course(course_id, overview=out, overview_sig=sig, overview_status=None)
+    except Exception as e:
+        log.exception("course overview %s failed", course_id)
+        db.set_course(course_id, overview_status="error", overview_error=str(e)[:500])
 
 
 def use_version(lesson_id: int, source: str) -> str:
@@ -213,6 +247,11 @@ def start() -> None:
     for lid in pending:
         db.set_lesson(lid, ai_status=None)  # so organize doesn't skip them as busy
     organize(pending)
+    db.conn().execute("UPDATE courses SET overview_status=NULL WHERE overview_status='busy'")
+    db.conn().commit()
+    if config.load()["llm"].get("auto", True) and llm_ready():
+        for c in db.courses():
+            course_overview(c["id"])
     threading.Thread(target=_download_loop, name="relecture-download", daemon=True).start()
     threading.Thread(target=_transcribe_loop, name="relecture-transcribe", daemon=True).start()
     _wake_download.set()

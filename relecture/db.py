@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -18,6 +19,10 @@ CREATE TABLE IF NOT EXISTS courses (
     teachers    TEXT,
     term        TEXT,
     trim        INTEGER,                  -- transcribe only class time; NULL = follow settings
+    overview    TEXT,                     -- JSON: the course's requirements, from all its course items
+    overview_sig TEXT,                    -- the course items the overview was written from (see course_items)
+    overview_status TEXT,                 -- busy | error; NULL when idle
+    overview_error TEXT,
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS lessons (
@@ -96,8 +101,10 @@ def _migrate(c: sqlite3.Connection) -> None:
     # Summaries saved before summary_by existed all came from the platform.
     c.execute("UPDATE lessons SET summary_by='platform' WHERE summary IS NOT NULL AND summary_by IS NULL")
     c.execute("UPDATE lessons SET ai_job='digest' WHERE ai_status IS NOT NULL AND ai_job IS NULL")
-    if "trim" not in {r[1] for r in c.execute("PRAGMA table_info(courses)")}:
-        c.execute("ALTER TABLE courses ADD COLUMN trim INTEGER")
+    course_cols = {r[1] for r in c.execute("PRAGMA table_info(courses)")}
+    for col in ("trim INTEGER", "overview TEXT", "overview_sig TEXT", "overview_status TEXT", "overview_error TEXT"):
+        if col.split()[0] not in course_cols:
+            c.execute(f"ALTER TABLE courses ADD COLUMN {col}")
     c.commit()
 
 
@@ -224,6 +231,30 @@ def class_stale(lesson_id: int) -> None:
 def set_course_trim(course_id: int, trim: bool) -> None:
     with tx() as c:
         c.execute("UPDATE courses SET trim=? WHERE id=?", (int(trim), course_id))
+
+
+def set_course(course_id: int, **fields) -> None:
+    if "overview" in fields and not isinstance(fields["overview"], (str, type(None))):
+        fields["overview"] = json.dumps(fields["overview"], ensure_ascii=False)
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with tx() as c:
+        c.execute(f"UPDATE courses SET {cols} WHERE id=?", (*fields.values(), course_id))
+
+
+def course_items(course_id: int) -> tuple[list[list[dict]], int, str]:
+    """What the course overview is written from: every class with a recording, each a list of
+    its lessons with their course items (all kinds, not only the ones shown); how many lessons
+    have no items yet; and a fingerprint of all of it. A new lesson, or items that change after
+    a re-organize or a switch of text, change the fingerprint, which marks the overview stale."""
+    rows = [dict(r) for r in conn().execute(
+        "SELECT id, course_id, begin_time, end_time, points FROM lessons "
+        "WHERE course_id=? AND has_video=1 ORDER BY begin_time", (course_id,))]
+    missing = sum(r["points"] is None for r in rows)
+    sig = hashlib.sha1(json.dumps([[r["id"], r["points"]] for r in rows]).encode()).hexdigest()
+    for r in rows:
+        r["has_points"] = r["points"] is not None
+        r["points"] = json.loads(r["points"]) if r["points"] else []
+    return classes(rows), missing, sig
 
 
 def courses() -> list[dict]:

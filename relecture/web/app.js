@@ -232,7 +232,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 6; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 7; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -253,7 +253,7 @@ async function viewCourse(id) {
   renderCourses(id);
   maybeShowIntro().catch(() => {});
   const course = courses.find((c) => c.id === id);
-  const lessons = await api(`/courses/${id}/lessons`);
+  const [lessons, ov] = await Promise.all([api(`/courses/${id}/lessons`), api(`/courses/${id}/overview`)]);
   const classes = byClass(lessons);
   const ready = lessons.filter(canGet);
   const classes0 = byClass(lessons);
@@ -271,9 +271,11 @@ async function viewCourse(id) {
       <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</button>
       <button id="org" class="ghost" ${toOrganize.length ? "" : "disabled"}>整理（${nClasses(toOrganize)}）</button>
       <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</button></a>
+      <button id="ov" class="ghost" ${ov.ready && ov.status !== "busy" ? "" : "disabled"}>${ov.overview ? "重新生成课程概况" : "生成课程概况"}</button>
       <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
     <div class="notice" id="redo" hidden></div>
+    ${overviewBlock(ov)}
     <table>
       <thead><tr><th></th><th>上课时间</th><th>状态</th><th></th></tr></thead>
       <tbody>${classes
@@ -288,6 +290,10 @@ async function viewCourse(id) {
     </table>`;
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue(b.dataset.go.split(",").map(Number), id)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
+  $("#ov").onclick = async () => {
+    await api(`/courses/${id}/overview`, { method: "POST" });
+    viewCourse(id);
+  };
   $("#org").onclick = async () => {
     await api("/organize", { method: "POST", body: { ids: toOrganize.map((l) => l.id) } });
     viewCourse(id);
@@ -318,11 +324,27 @@ async function viewCourse(id) {
   }
 
   clearTimeout(pollTimer);
-  if (lessons.some((l) => RUNNING.includes(l.status) || AI_BUSY.includes(l.ai_status))) {
+  if (ov.status === "busy" || lessons.some((l) => RUNNING.includes(l.status) || AI_BUSY.includes(l.ai_status))) {
     pollTimer = setTimeout(() => location.hash === `#/course/${id}` && viewCourse(id), 2000);
   } else {
     loadCourses().then(() => renderCourses(id));
   }
+}
+
+const OVERVIEW = [["grading", "成绩构成"], ["regular", "平时分"], ["exam", "考试"], ["attendance", "考勤"],
+  ["interaction", "课堂互动"], ["homework", "作业"], ["habits", "老师的要求和习惯"]];
+
+function overviewBlock(ov) {
+  let note = "";
+  if (ov.status === "busy") note = `<p class="sub">正在生成课程概况…</p>`;
+  else if (ov.status === "error") note = `<p class="state-error">生成课程概况失败：${esc(ov.error || "")}</p>`;
+  else if (ov.stale) note = `<p class="notice"><span>${ov.missing ? `有 ${ov.missing} 次课还没整理，` : "课程事项有变化，"}课程概况可能过时了。</span></p>`;
+  if (!ov.overview) return note;
+  const ref = (r) => `<a href="#/lesson/${r.lesson}?t=${Math.floor(r.start)}"><time>${fmtDay(r)} ${fmtTs(r.start)}</time></a>`;
+  return `<details class="overview" open><summary>课程概况</summary>${note}<dl>${OVERVIEW.map(([k, title]) => `
+    <dt>${title}</dt><dd>${(ov.overview[k] || []).length
+      ? `<ul>${ov.overview[k].map((it) => `<li>${esc(it.text)} ${it.refs.map(ref).join(" ")}</li>`).join("")}</ul>`
+      : `<span class="sub">没有提到</span>`}</dd>`).join("")}</dl></details>`;
 }
 
 function confirmBox(text, ok) {

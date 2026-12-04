@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import httpx
@@ -215,6 +216,35 @@ def course_points(course_id: int):
     for l in out:
         l["points"] = _shown(l["points"])
     return out
+
+
+@app.get("/api/courses/{course_id}/overview")
+def course_overview(course_id: int):
+    """The course overview, whether it may be out of date, and how many classes still lack
+    course items."""
+    r = db.conn().execute("SELECT overview, overview_sig, overview_status, overview_error FROM courses WHERE id=?",
+                          (course_id,)).fetchone()
+    if not r:
+        raise HTTPException(404)
+    classes, missing, sig = db.course_items(course_id)
+    overview = json.loads(r["overview"]) if r["overview"] else None
+    if overview:
+        begin = {l["id"]: l["begin_time"] for g in classes for l in g}
+        for k in llm.COURSE_KEYS:
+            for item in overview.get(k, []):
+                for ref in item["refs"]:
+                    ref["begin_time"] = begin.get(ref["lesson"])
+    return {"overview": overview, "status": r["overview_status"], "error": r["overview_error"],
+            "stale": bool(overview) and (missing > 0 or sig != r["overview_sig"]),
+            "missing": sum(any(not l["has_points"] for l in g) for g in classes),
+            "ready": not missing}
+
+
+@app.post("/api/courses/{course_id}/overview")
+def make_course_overview(course_id: int):
+    if not jobs.llm_ready():
+        raise HTTPException(400, "没有填大模型的地址或 Key")
+    return {"queued": jobs.course_overview(course_id, force=True)}
 
 
 @app.post("/api/courses/{course_id}/refresh")

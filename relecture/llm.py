@@ -95,7 +95,11 @@ POINTS_TASK = """
 - 课上进行的展示、汇报，它的安排和规则归“互动”；为它在课后要准备或提交的材料归“作业”。
 - 总成绩的构成（平时分、考勤、展示、期末各占多少）归“考试”。某个活动加分、扣分，归到这个活动所在的类，比如上台讲解加分归“互动”，缺勤扣分归“考勤”。
 - 老师说“这里考试会考”“这是重点”归“考试”。
-- 点名不一定会说“点名”两个字：老师一个接一个念学生的名字，学生答“到”，就是在点名，归“考勤”，写成“老师点名”这样的一条，time 用开始念名字的时间。转写稿里名字常被识别成乱七八糟的词，一连串人名或“××到”出现时就要想到点名。名单、学籍、选课名单上缺人怎么处理，也归“考勤”。
+- 老师讲总成绩、平时分怎么算时，每一部分和它的比例、分值、怎么加分扣分都要写全，比如“平时分占 40%，其中考勤 10%、作业 20%、课堂展示 10%”。原话只说了“平时分比较重”这种概括的，才照概括写。
+- 老师说到自己一贯的做法和要求，比如每次都点名或者不点名、会随机叫人回答、迟到几次算缺勤、作业能不能晚交、上课能不能用手机、希望大家怎么回答问题，照原话写清楚，按内容归到对应的类。
+- “点名”只指把全班的名字挨个念一遍：老师一个接一个念名字，学生答“到”。老师不一定会说“点名”两个字，转写稿里名字也常被识别成乱七八糟的词，一连串人名或“××到”出现时就要想到点名。归“考勤”，time 用开始念名字的时间。
+- 老师只叫一两个学生起来回答问题，不算点名，这一条里不能出现“点名”两个字。比如原文是“张三来了吗？没来是吧？那就算缺席了。李四来了吗？”，要写“老师叫学生回答问题时，被叫到的学生不在，老师说算缺席”，不能写“老师点名时……”。叫到的人不在，老师说记缺席、扣分之类的，归“考勤”，写清楚是叫学生回答问题时，被叫到的人不在会怎样。没说后果的，按“互动”的规则处理。
+- 名单、学籍、选课名单上缺人怎么处理，也归“考勤”。
 - 讲课内容本身不算，即使里面出现“考试”“作业”“点名”这些词。比如讲操作系统的作业调度、讲某个国家的考试制度，都不写。
 - 一件事只归一类，不要重复写。
 
@@ -106,14 +110,14 @@ POINTS_TASK = """
 - 学生展示的内容，以及老师对某次展示内容的评价。只写老师对以后展示的要求和规则。
 - 老师和助教、个别同学的私下谈话或打电话，常出现在录音开头和结尾。只写对全班说的话。
 - 原文太乱、看不出老师具体要求了什么的。不要在内容里写“可能是”“原文模糊”这类猜测。
-- 学生的姓名。点名时也只写“老师点名”，不列名字。
+- 学生的姓名。
 
 要求：
 - 只写老师明确说了的内容，不要推测。听不清或不确定的细节不要补全。
 - 老师只是建议、没有要求的（比如“有兴趣可以读一读”），写清楚是建议。
 - 原话怎么说就怎么概括，不要自己解释原因、补出规则或后果。
 - 不要用括号或“或”列出几种可能。拿不准的细节就不写这个细节。
-- 每条写成一两句完整的话，保留原话里的具体信息（日期、次数、比例、页码等）。
+- 每条写成一两句完整的话，写清楚这件事是在什么情况下、对谁说的，不要只写一个结论。保留原话里的具体信息（日期、次数、比例、页码等）。
 - time 写这件事在录音里开始被讲到的时间，用转写稿里的时间格式。
 - 同一件事讲了多次，合并成一条，time 用第一次讲到的时间。
 - 没有的类别不用写。一件都没有就返回空列表。
@@ -266,6 +270,59 @@ def summarize(settings: dict, course: str, segments: list[dict]) -> dict | None:
 def _overview(settings: dict, course: str, segs: list[dict]) -> tuple[str, dict]:
     data, usage = _ask(settings, _prompt(course, segs, CLASS_TASK, CLASS_FORMAT, "一次大学课程的录音转写稿"))
     return (data.get("overview") or "").strip(), usage
+
+
+COURSE_TASK = """
+下面是一门大学课程各次课的课程事项，由大模型从每次课的录音转写稿里提取，按上课时间排列，每条有编号。没有事项的课也列出来了。请据此整理这门课的要求，给上这门课的学生看：
+- grading 成绩构成：总成绩由哪些部分组成，各占多少。
+- regular 平时分：平时分由哪些部分组成、各占多少，怎么加分、扣分。
+- exam 考试：期中、期末等考试的时间、形式、范围、题型、重点。
+- attendance 考勤：老师点没点过名，在哪几次课点的；有没有别的查人方式，比如叫学生回答问题时人不在就算缺席；缺勤、迟到的后果。“点名”只指把全班的名字念一遍，叫个别学生回答问题不叫点名。
+- interaction 课堂互动：分组、展示、上台讲解、提问等活动怎么安排、怎么计分。
+- homework 作业：作业、阅读、报告、项目的要求、提交方式和截止时间。
+- habits 老师的要求和习惯：上面几项没写到的、老师一贯的做法和偏好。
+
+要求：
+- 只根据这些课程事项写，不要推测，不要补出没说过的规则、比例或日期。
+- 比例、分值、次数、日期、截止时间要写全。
+- 同一件事前后说法不一样，以后面的课为准，并写明是哪次课改的。
+- 事项里写的“点名”，要是看得出只是叫个别学生回答问题，就不算点名。
+- 考勤要看全部 {n} 次课：没有一次课有点名的事项，就写“录到的 {n} 次课都没有点名”；点过的，写在哪几次课点的。
+- 每条写成一两句完整的话，refs 写依据的事项编号。
+- 某一项从来没有提到，就给空列表，不要写“没有提到”。
+"""
+COURSE_FORMAT = ('"grading": [{"text": "……", "refs": ["P3", "P12"]}], "regular": [], "exam": [], '
+                 '"attendance": [], "interaction": [], "homework": [], "habits": []')
+COURSE_KEYS = ("grading", "regular", "exam", "attendance", "interaction", "homework", "habits")
+
+
+def course_overview(settings: dict, course: str, classes: list[list[dict]]) -> dict:
+    """The course's requirements, written from every class's course items. `classes` are lists
+    of lessons with `id`, `begin_time` and `points`. Each line of the result names the items
+    it rests on as [{"lesson", "start"}] so the page can link to them."""
+    lines, refs = [], {}
+    for i, lessons in enumerate(classes, 1):
+        day = (lessons[0]["begin_time"] or "")[:10]
+        lines.append(f"第{i}次课 {day}" + (f"（{len(lessons)}节连上）" if len(lessons) > 1 else ""))
+        items = [(j, l, p) for j, l in enumerate(lessons) for p in l["points"]]
+        if not items:
+            lines.append("  （没有课程事项）")
+        for j, l, p in items:
+            key = f"P{len(refs) + 1}"
+            refs[key] = {"lesson": l["id"], "start": p["start"]}
+            where = f"第{j + 1}节 " if len(lessons) > 1 else ""
+            lines.append(f"  [{key}] {where}{_ts(p['start'])} {p['kind']}：{p['text']}")
+    prompt = (f"课程：{course}\n" + COURSE_TASK.format(n=len(classes))
+              + TAIL.replace("转写稿：", "课程事项：").format(format="{" + COURSE_FORMAT + "}", transcript="\n".join(lines)))
+    data, usage = _ask(settings, prompt)
+    log.info("course overview %s: %s", course, usage)
+    out = {}
+    for k in COURSE_KEYS:
+        out[k] = [{"text": str(it.get("text", "")).strip(),
+                   "refs": [refs[r] for r in it.get("refs") or [] if r in refs]}
+                  for it in data.get(k) or [] if isinstance(it, dict) and str(it.get("text", "")).strip()]
+    out["classes"] = len(classes)
+    return out
 
 
 def digest(settings: dict, course: str, parts: list[list[dict]], want_overview: bool,
