@@ -46,8 +46,11 @@ _login_task: asyncio.Task | None = None
 
 @app.get("/api/session")
 async def session():
-    logged_in = await asyncio.to_thread(ecnu.check)
-    return {"logged_in": logged_in, "logging_in": bool(_login_task and not _login_task.done())}
+    if _login_task and not _login_task.done():
+        # Checking would try a silent refresh in a hidden window while the user is signing in
+        # in the visible one; leaving the SSO pages mid-exchange can undo their login.
+        return {"logged_in": False, "logging_in": True}
+    return {"logged_in": await asyncio.to_thread(ecnu.check), "logging_in": False}
 
 
 @app.post("/api/login")
