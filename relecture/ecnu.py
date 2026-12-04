@@ -62,18 +62,12 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
 
     if not webview.windows:
         raise NotLoggedIn("请在 Relecture 应用里登录")
-    closed, loaded = threading.Event(), threading.Event()
-    # Open a blank page on the platform's origin first, so its leftover tokens can be cleared
-    # before the platform's own scripts run (see _forget_platform_tokens).
-    win = webview.create_window("登录 ECNU", BLANK, width=1000, height=760, hidden=hidden)
+    if not hidden:
+        _start_clean()
+    closed = threading.Event()
+    win = webview.create_window("登录 ECNU", ENTRY, width=1000, height=760, hidden=hidden)
     win.events.closed += lambda *_: closed.set()
-    win.events.loaded += lambda *_: loaded.set()
     try:
-        if hidden:
-            _forget_platform_tokens(win, loaded)
-        else:
-            _start_clean(win, loaded)
-        win.load_url(ENTRY)
         deadline = time.monotonic() + (25 if hidden else timeout_s)
         nudge_after, last_url, nudged, seen = 0.0, "", False, ""
         while time.monotonic() < deadline:
@@ -117,35 +111,18 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
             win.destroy()
 
 
-BLANK = UI + "relecture-blank"  # any path under the UI: the server answers with a small 404 page
+def _start_clean() -> None:
+    """Before an interactive login, wipe what the app's WebKit has kept for the school sites:
+    cookies and storage for the platform, the identity gateway, SSO and the portal. Stale
+    leftovers can make the platform run its logout on load. All Relecture windows share one
+    data store, so clearing it through the main window (long since loaded) is enough."""
+    import webview
 
-
-def _forget_platform_tokens(win, loaded: threading.Event) -> None:
-    """The platform keeps its JWT and refresh token in localStorage as well, and WebKit keeps
-    localStorage between launches. Once those expire, the platform's page tries to refresh them
-    on load, fails, and runs its logout, which also ends the SSO session. We take the token from
-    sessionStorage after each login anyway, so the stored copies can only get in the way."""
-    if not loaded.wait(20):
-        log.warning("blank platform page did not load; opening the platform anyway")
-        return
     try:
-        win.evaluate_js("localStorage.clear(); sessionStorage.clear(); true")
-    except Exception as e:
-        log.warning("could not clear platform storage: %r", e)
-
-
-def _start_clean(win, loaded: threading.Event) -> None:
-    """Before an interactive login, wipe everything the login window's WebKit has kept: cookies
-    and storage for the platform, the identity gateway, SSO and the portal. With an expired
-    session left over, the platform runs its logout and ends on an SSO login page with no
-    service to return to, so each login lands on the SSO self-service portal. A clean window
-    behaves like a fresh browser: the platform sends it to SSO with a return address."""
-    loaded.wait(20)
-    try:
-        win.clear_cookies()  # pywebview: all website data types, not only cookies
+        webview.windows[0].clear_cookies()  # pywebview: all website data types, not only cookies
         time.sleep(2)  # WebKit clears asynchronously
     except Exception as e:
-        log.warning("could not clear the login window's data: %r", e)
+        log.warning("could not clear the app's web data: %r", e)
 
 
 def _cookies(win) -> list[dict]:
