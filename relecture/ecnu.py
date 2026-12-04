@@ -57,10 +57,15 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
 
     if not webview.windows:
         raise NotLoggedIn("请在 Relecture 应用里登录")
-    closed = threading.Event()
-    win = webview.create_window("登录 ECNU", HOME, width=1000, height=760, hidden=hidden)
+    closed, loaded = threading.Event(), threading.Event()
+    # Open a blank page on the platform's origin first, so its leftover tokens can be cleared
+    # before the platform's own scripts run (see _forget_platform_tokens).
+    win = webview.create_window("登录 ECNU", BLANK, width=1000, height=760, hidden=hidden)
     win.events.closed += lambda *_: closed.set()
+    win.events.loaded += lambda *_: loaded.set()
     try:
+        _forget_platform_tokens(win, loaded)
+        win.load_url(HOME)
         deadline = time.monotonic() + (25 if hidden else timeout_s)
         nudge_after, last_url, nudged, seen = 0.0, "", False, ""
         while time.monotonic() < deadline:
@@ -101,6 +106,24 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
     finally:
         if not closed.is_set():
             win.destroy()
+
+
+BLANK = UI + "relecture-blank"  # any path under the UI: the server answers with a small 404 page
+
+
+def _forget_platform_tokens(win, loaded: threading.Event) -> None:
+    """The platform keeps its JWT and refresh token in localStorage as well, and WebKit keeps
+    localStorage between launches. Once those expire, the platform's page tries to refresh them
+    on load, fails, and signs out, which also ends the SSO session. Every later attempt then
+    lands on the password page again, and a silent refresh can never succeed. We take the token
+    from sessionStorage after each login anyway, so the stored copies are only harmful."""
+    if not loaded.wait(20):
+        log.warning("blank platform page did not load; opening the platform anyway")
+        return
+    try:
+        win.evaluate_js("localStorage.clear(); sessionStorage.clear(); true")
+    except Exception as e:
+        log.warning("could not clear platform storage: %r", e)
 
 
 def _cookies(win) -> list[dict]:
