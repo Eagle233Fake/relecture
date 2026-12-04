@@ -141,9 +141,17 @@ function doneLabel(l) {
   return l.span_start > 0 ? "本机已转写（只含上课时间）" : "本机已转写（不含下课后）";
 }
 
+const AI_BUSY = ["queued", "running"];
+
+function aiNote(l) {
+  if (AI_BUSY.includes(l.ai_status)) return `<span class="sub">，正在提取要点</span>`;
+  if (l.ai_status === "error") return `<span class="state-error">，要点提取失败</span>`;
+  return "";
+}
+
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
-  if (l.status === "done") return `<span class="state-done">${doneLabel(l)}</span>`;
+  if (l.status === "done") return `<span class="state-done">${doneLabel(l)}</span>${aiNote(l)}`;
   if (RUNNING.includes(l.status)) {
     const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
     const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
@@ -214,11 +222,14 @@ async function viewCourse(id) {
   const course = courses.find((c) => c.id === id);
   const lessons = await api(`/courses/${id}/lessons`);
   const ready = lessons.filter((l) => l.has_video && ["new", "error"].includes(l.status));
+  const unpointed = lessons.filter((l) => l.status === "done" && !l.has_points && !AI_BUSY.includes(l.ai_status));
   $("#main").innerHTML = `
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
       <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${ready.length}）</button>
+      <button id="pts" class="ghost" ${unpointed.length ? "" : "disabled"}>提取要点（${unpointed.length}）</button>
+      <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>要点汇总</button></a>
       <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
     <div class="notice" id="redo" hidden></div>
@@ -237,6 +248,10 @@ async function viewCourse(id) {
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue([+b.dataset.go], id)));
   $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = () => queue([+b.dataset.local], id, true)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
+  $("#pts").onclick = async () => {
+    await api("/points", { method: "POST", body: { ids: unpointed.map((l) => l.id) } });
+    viewCourse(id);
+  };
   $("#trim").onchange = async (e) => {
     const trim = e.target.checked;
     await api(`/courses/${id}`, { method: "PUT", body: { trim } });
@@ -260,7 +275,7 @@ async function viewCourse(id) {
   }
 
   clearTimeout(pollTimer);
-  if (lessons.some((l) => RUNNING.includes(l.status))) {
+  if (lessons.some((l) => RUNNING.includes(l.status) || AI_BUSY.includes(l.ai_status))) {
     pollTimer = setTimeout(() => location.hash === `#/course/${id}` && viewCourse(id), 2000);
   } else {
     loadCourses().then(() => renderCourses(id));
@@ -272,7 +287,7 @@ async function queue(ids, courseId, local = false) {
   viewCourse(courseId);
 }
 
-async function viewLesson(id) {
+async function viewLesson(id, jumpTo = null) {
   const l = await api(`/lessons/${id}`);
   renderCourses(l.course_id);
   const paras = paragraphs(l.transcript || []);
@@ -294,19 +309,78 @@ async function viewLesson(id) {
       const sec = sections[ci++];
       body += `<section class="chapter"><h2><time>${fmtTs(sec.start)}</time>${esc(sec.title)}</h2><p>${esc(sec.content)}</p></section>`;
     }
-    body += `<div class="row"><div class="para"><time>${fmtTs(p.start)}</time><p>${esc(p.text)}</p></div><div class="pins">${pins}</div></div>`;
+    body += `<div class="row" data-t="${p.start}"><div class="para"><time>${fmtTs(p.start)}</time><p>${esc(p.text)}</p></div><div class="pins">${pins}</div></div>`;
   });
   const file = `${l.course_name}-${(l.begin_time || "").slice(0, 10)}.txt`;
+  const busy = AI_BUSY.includes(l.ai_status);
   $("#main").innerHTML = `
     <div class="reader">
       <div class="head">
         <h1>${esc(l.course_name)}</h1>
         <p class="sub">${fmtWhen(l)}，${l.source === "platform" ? "平台转写" : "本机转写"}</p>
         ${l.summary?.overview ? `<p class="overview">${esc(l.summary.overview)}</p>` : ""}
-        <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt" download="${esc(file)}"><button class="ghost">下载文字稿</button></a></div>
+        <div class="toolbar"><a href="/api/lessons/${id}/transcript.txt" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
+          <button class="ghost" id="pts" ${busy ? "disabled" : ""}>${busy ? "正在提取要点…" : l.points ? "重新提取要点" : "提取要点"}</button></div>
+        ${l.ai_status === "error" ? `<p class="state-error">${esc(l.ai_error)}${/Key/.test(l.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
+        ${l.points ? pointsBlock(l.points) : ""}
       </div>
       ${body}
     </div>`;
+  $("#pts").onclick = async () => {
+    await api("/points", { method: "POST", body: { ids: [id] } });
+    viewLesson(id);
+  };
+  $("#main").querySelectorAll("[data-jump]").forEach((a) => (a.onclick = (e) => {
+    e.preventDefault();
+    jump(+a.dataset.jump);
+  }));
+  if (jumpTo != null) jump(jumpTo);
+  clearTimeout(pollTimer);
+  if (busy) pollTimer = setTimeout(() => location.hash.startsWith(`#/lesson/${id}`) && viewLesson(id), 3000);
+}
+
+// Scroll to the paragraph being spoken at `t` seconds and flash it.
+function jump(t) {
+  const rows = [...$("#main").querySelectorAll(".row[data-t]")];
+  const row = rows.filter((r) => +r.dataset.t <= t + 1).pop() || rows[0];
+  if (!row) return;
+  // A row can be taller than the screen when many slides sit beside it, so align its top.
+  row.scrollIntoView({ block: "start" });
+  row.classList.remove("flash");
+  void row.offsetWidth;
+  row.classList.add("flash");
+}
+
+const fmtDay = (l) => {
+  const t = l.begin_time || "";
+  return t ? `${+t.slice(5, 7)}月${+t.slice(8, 10)}日` : "";
+};
+
+const KIND_ORDER = ["作业", "考试", "考勤", "互动", "通知"];
+
+function pointsBlock(points) {
+  if (!points.length) return `<p class="sub">这节课没有提到考勤、作业、考试等事项。</p>`;
+  return `<ul class="points">${points
+    .map((p) => `<li><span class="kind">${esc(p.kind)}</span><a href="#" data-jump="${p.start}"><time>${fmtTs(p.start)}</time></a><span>${esc(p.text)}</span></li>`)
+    .join("")}</ul>`;
+}
+
+async function viewPoints(id) {
+  renderCourses(id);
+  const course = courses.find((c) => c.id === id);
+  const lessons = await api(`/courses/${id}/points`);
+  const groups = KIND_ORDER.map((kind) => ({
+    kind,
+    items: lessons.flatMap((l) => l.points.filter((p) => p.kind === kind).map((p) => ({ ...p, l }))),
+  })).filter((g) => g.items.length);
+  $("#main").innerHTML = `
+    <h1>${esc(course?.name || "")}</h1>
+    <p class="sub"><a href="#/course/${id}">返回课程</a></p>
+    ${groups.length ? groups.map((g) => `
+      <section class="kind-group"><h2>${g.kind}</h2>
+        <ul class="points">${g.items.map((p) => `
+          <li><a href="#/lesson/${p.l.id}?t=${Math.floor(p.start)}"><time>${fmtDay(p.l)}</time><time>${fmtTs(p.start)}</time></a><span>${esc(p.text)}</span></li>`).join("")}
+        </ul></section>`).join("") : `<p class="empty">已提取的课里没有提到考勤、作业、考试等事项。</p>`}`;
 }
 
 async function viewSettings() {
@@ -424,7 +498,8 @@ function route() {
   let m;
   const fail = (e) => ($("#main").innerHTML = `<p class="empty status-error">${esc(e.message)}</p>`);
   if ((m = h.match(/^\/course\/(\d+)$/))) viewCourse(+m[1]).catch(fail);
-  else if ((m = h.match(/^\/lesson\/(\d+)$/))) viewLesson(+m[1]).catch(fail);
+  else if ((m = h.match(/^\/course\/(\d+)\/points$/))) viewPoints(+m[1]).catch(fail);
+  else if ((m = h.match(/^\/lesson\/(\d+)(?:\?t=(\d+))?$/))) viewLesson(+m[1], m[2] != null ? +m[2] : null).catch(fail);
   else if (h === "/settings") viewSettings().catch(fail);
   else viewHome();
 }

@@ -142,7 +142,7 @@ td.act button + button, td.act a + button { margin-left: 6px; }
 }
 .chapter p { margin: 0; color: var(--muted); line-height: 1.8; }
 .pins { display: grid; gap: 10px; align-content: start; padding-top: 6px; }
-.pin img { display: block; width: 100%; border: 1px solid var(--line); border-radius: 2px; background: #fff; }
+.pin img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; border: 1px solid var(--line); border-radius: 2px; background: #fff; }
 .pin time { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 
 /* ---------- settings ---------- */
@@ -198,3 +198,19 @@ dialog#intro p { margin: 0 0 12px; }
 dialog#intro dt { font-weight: 600; margin-top: 12px; }
 dialog#intro dd { margin: 2px 0 0; color: var(--muted); }
 dialog#intro form { margin-top: 20px; text-align: right; }
+
+.points { list-style: none; padding: 0; margin: 4px 0 20px; max-width: 46em; }
+.points li { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); line-height: 1.7; }
+.points li:first-child { border-top: none; }
+.points .kind { font-size: 12px; color: var(--board); border: 1px solid var(--board); border-radius: var(--radius); padding: 0 6px; }
+.points time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.points a { text-decoration: none; }
+.points a:hover time { color: var(--board); }
+.kind-group .points li { grid-template-columns: 9em 1fr; }
+.kind-group .points a { display: flex; gap: 8px; }
+.kind-group h2 { font-size: 15px; margin: 24px 0 4px; }
+.row { scroll-margin-top: 80px; }
+.row.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { background: var(--hover); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .row { scroll-margin-top: 80px; }
+.row.flash { animation: none; background: var(--hover); } }

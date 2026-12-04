@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS lessons (
     mindmap     TEXT,                          -- JSON: platform mind map nodes
     want_local  INTEGER NOT NULL DEFAULT 0,    -- transcribe ourselves even if the platform has text
     stage_started REAL,                        -- unix time the current download/transcription began
+    points      TEXT,                          -- JSON: [{kind, start, text}] from the LLM
+    summary_by  TEXT,                          -- platform | llm
+    ai_status   TEXT,                          -- queued | running | error; NULL when idle
+    ai_error    TEXT,
     span_start  REAL,                          -- part of the recording our transcription covered,
     span_end    REAL,                          --   in seconds; NULL = the whole recording
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
@@ -64,9 +68,12 @@ def _migrate(c: sqlite3.Connection) -> None:
     for col, decl in (("platform_text", "INTEGER NOT NULL DEFAULT 0"), ("source", "TEXT"),
                       ("summary", "TEXT"), ("mindmap", "TEXT"),
                       ("want_local", "INTEGER NOT NULL DEFAULT 0"), ("stage_started", "REAL"),
-                      ("span_start", "REAL"), ("span_end", "REAL")):
+                      ("span_start", "REAL"), ("span_end", "REAL"), ("points", "TEXT"),
+                      ("summary_by", "TEXT"), ("ai_status", "TEXT"), ("ai_error", "TEXT")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
+    # Summaries saved before summary_by existed all came from the platform.
+    c.execute("UPDATE lessons SET summary_by='platform' WHERE summary IS NOT NULL AND summary_by IS NULL")
     if "trim" not in {r[1] for r in c.execute("PRAGMA table_info(courses)")}:
         c.execute("ALTER TABLE courses ADD COLUMN trim INTEGER")
     c.commit()
@@ -106,7 +113,7 @@ def upsert_lesson(lesson: dict) -> None:
 
 
 def set_lesson(lesson_id: int, **fields) -> None:
-    for key in ("transcript", "slides", "summary", "mindmap"):
+    for key in ("transcript", "slides", "summary", "mindmap", "points"):
         if key in fields and not isinstance(fields[key], (str, type(None))):
             fields[key] = json.dumps(fields[key], ensure_ascii=False)
     cols = ", ".join(f"{k}=?" for k in fields)
@@ -135,7 +142,8 @@ def courses() -> list[dict]:
 def lessons(course_id: int) -> list[dict]:
     rows = conn().execute(
         """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error,
-                  platform_text, source, stage_started, span_start, span_end
+                  platform_text, source, stage_started, span_start, span_end, ai_status, ai_error,
+                  points IS NOT NULL AS has_points
            FROM lessons WHERE course_id=? ORDER BY begin_time""",
         (course_id,),
     ).fetchall()
@@ -151,7 +159,7 @@ def lesson(lesson_id: int) -> dict | None:
     if not r:
         return None
     d = dict(r)
-    for key in ("transcript", "slides", "summary", "mindmap"):
+    for key in ("transcript", "slides", "summary", "mindmap", "points"):
         d[key] = json.loads(d[key]) if d[key] else None
     return d
 
@@ -166,6 +174,20 @@ def reset_stuck() -> None:
         )
         # Platform imports run in memory; ones cut off by a restart go back to new.
         c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1 AND want_local=0")
+
+
+def ai_pending() -> list[int]:
+    """Lessons whose key points were queued or running when the app last stopped."""
+    return [r[0] for r in conn().execute("SELECT id FROM lessons WHERE ai_status IN ('queued','running')")]
+
+
+def course_points(course_id: int) -> list[dict]:
+    rows = conn().execute(
+        """SELECT id, begin_time, end_time, week, points FROM lessons
+           WHERE course_id=? AND points IS NOT NULL ORDER BY begin_time""",
+        (course_id,),
+    ).fetchall()
+    return [{**dict(r), "points": json.loads(r["points"])} for r in rows]
 
 
 def next_to_download() -> int | None:

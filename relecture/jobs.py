@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import awake, config, db, ecnu, media, transcribe
+from . import awake, config, db, ecnu, llm, media, transcribe
 
 log = logging.getLogger("relecture.jobs")
 
@@ -30,6 +30,8 @@ _lecture_seconds = 540.0
 _wake_download = threading.Event()
 _wake_transcribe = threading.Event()
 _imports = ThreadPoolExecutor(4, thread_name_prefix="relecture-import")
+# ChatECNU allows 5 concurrent requests on ecnu-plus; leave room for the user's own use.
+_ai = ThreadPoolExecutor(2, thread_name_prefix="relecture-ai")
 _started = False
 
 
@@ -67,7 +69,7 @@ def _import_platform(lesson_id: int) -> None:
             _wake_download.set()
             return
         summary, mindmap = ecnu.platform_summary(lesson_id)
-        db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), summary=summary, mindmap=mindmap)
+        db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), mindmap=mindmap, **_summary_fields(lesson_id, summary))
         db.set_lesson(lesson_id, status="done", progress=1, source="platform",
                       transcript=transcribe.tidy(segments))
     except ecnu.NotLoggedIn:
@@ -77,12 +79,56 @@ def _import_platform(lesson_id: int) -> None:
         db.set_lesson(lesson_id, status="error", error=str(e)[:500])
 
 
+def _summary_fields(lesson_id: int, platform_summary: dict | None) -> dict:
+    """The platform's summary wins; without one, keep a summary the LLM already wrote."""
+    if platform_summary:
+        return {"summary": platform_summary, "summary_by": "platform"}
+    if (db.lesson(lesson_id) or {}).get("summary_by") == "llm":
+        return {}
+    return {"summary": None, "summary_by": None}
+
+
+# ---------- key points (LLM) ----------
+
+
+def enqueue_ai(lesson_ids: list[int]) -> int:
+    n = 0
+    for lid in lesson_ids:
+        lesson = db.lesson(lid)
+        if not lesson or lesson["status"] != "done" or lesson["ai_status"] in ("queued", "running"):
+            continue
+        db.set_lesson(lid, ai_status="queued", ai_error=None)
+        _ai.submit(_digest, lid)
+        n += 1
+    return n
+
+
+def _digest(lesson_id: int) -> None:
+    lesson = db.lesson(lesson_id)
+    try:
+        if not lesson or not lesson["transcript"]:
+            raise RuntimeError("这节课还没有文字稿")
+        db.set_lesson(lesson_id, ai_status="running")
+        # Platform summaries are kept; we write one only where there is none, or redo our own.
+        want_summary = not lesson["summary"] or lesson["summary_by"] == "llm"
+        out = llm.digest(config.load(), lesson["course_name"], lesson["transcript"], want_summary)
+        fields = {"points": out["points"], "ai_status": None}
+        if out["summary"]:
+            fields.update(summary=out["summary"], summary_by="llm")
+        db.set_lesson(lesson_id, **fields)
+    except Exception as e:
+        log.exception("key points for %s failed", lesson_id)
+        db.set_lesson(lesson_id, ai_status="error", ai_error=str(e)[:500])
+
+
 def start() -> None:
     global _started
     if _started:
         return
     _started = True
     db.reset_stuck()
+    for lid in db.ai_pending():
+        _ai.submit(_digest, lid)
     threading.Thread(target=_download_loop, name="relecture-download", daemon=True).start()
     threading.Thread(target=_transcribe_loop, name="relecture-transcribe", daemon=True).start()
     _wake_download.set()
@@ -240,8 +286,8 @@ def _transcribe(lesson_id: int) -> None:
         summary, mindmap = ecnu.platform_summary(lesson_id)
         span = window or (None, None)  # recorded so the page can say what was transcribed
         db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
-                      summary=summary, mindmap=mindmap, audio_path=None,
-                      span_start=span[0], span_end=span[1])
+                      mindmap=mindmap, audio_path=None, span_start=span[0], span_end=span[1],
+                      **_summary_fields(lesson_id, summary))
         # The transcript is what we keep; a lecture's audio is ~20 MB. On failure the audio
         # stays, so a retry skips the download.
         audio.unlink(missing_ok=True)

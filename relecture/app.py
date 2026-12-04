@@ -140,6 +140,16 @@ def transcribe(body: Ids):
     return {"queued": len(body.ids)}
 
 
+@app.post("/api/points")
+def points(body: Ids):
+    return {"queued": jobs.enqueue_ai(body.ids)}
+
+
+@app.get("/api/courses/{course_id}/points")
+def course_points(course_id: int):
+    return db.course_points(course_id)
+
+
 @app.post("/api/courses/{course_id}/refresh")
 def refresh_course(course_id: int):
     """Pick up transcripts the platform produced since the last sync."""

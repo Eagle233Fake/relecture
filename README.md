@@ -23,7 +23,7 @@ brew install --cask eagle233fake/tap/relecture
 ## 设置
 
 - **转写**：默认用本机的 Whisper（`whisper-large-v3-turbo`）。也可以改用任意 OpenAI 兼容的 `/audio/transcriptions` 接口。
-- **大模型**：用于后续的总结和复习。默认填好了 [ChatECNU](https://developer.ecnu.edu.cn/vitepress/llm/) 的地址，填上自己的令牌就能用；也可以换成任意 OpenAI 兼容服务。
+- **大模型**：用于提取要点（考勤、课堂互动、作业、考试、课程通知）和给平台没有概要的课生成概要。默认填好了 [ChatECNU](https://developer.ecnu.edu.cn/vitepress/llm/) 的地址，在 chat.ecnu.edu.cn 登录后点左下角头像、选“我的令牌”获取 Key；也可以换成任意 OpenAI 兼容服务。
 
 Key 保存在系统钥匙串里。
 
