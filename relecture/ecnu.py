@@ -44,6 +44,11 @@ class PlatformError(Exception):
 
 JWT_KEY = "jy-application-resourcemanage-ui_STORAGE_KEY_JWT_TOKEN"
 UI = HOST + "/jy-application-resourcemanage-ui/"
+# The platform's own CAS entry: it sends the browser to SSO with the platform as the service,
+# so SSO returns here with a ticket. Opening HOME without a token instead runs the platform's
+# logout, which ends at the SSO login page with no service, and a login there lands on the SSO
+# self-service portal rather than back on the platform.
+LOGIN = UI + "?type=cas"
 log = logging.getLogger("relecture.ecnu")
 
 
@@ -65,7 +70,7 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
     win.events.loaded += lambda *_: loaded.set()
     try:
         _forget_platform_tokens(win, loaded)
-        win.load_url(HOME)
+        win.load_url(LOGIN)
         deadline = time.monotonic() + (25 if hidden else timeout_s)
         nudge_after, last_url, nudged, seen = 0.0, "", False, ""
         while time.monotonic() < deadline:
@@ -100,7 +105,7 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
                 elif not nudged and time.monotonic() > nudge_after:
                     nudged = True
                     log.info("login window stuck on sso-self, reopening the platform")
-                    win.load_url(HOME)
+                    win.load_url(LOGIN)
             time.sleep(1)
         raise NeedInteractive() if hidden else NotLoggedIn("登录超时")
     finally:
@@ -114,9 +119,8 @@ BLANK = UI + "relecture-blank"  # any path under the UI: the server answers with
 def _forget_platform_tokens(win, loaded: threading.Event) -> None:
     """The platform keeps its JWT and refresh token in localStorage as well, and WebKit keeps
     localStorage between launches. Once those expire, the platform's page tries to refresh them
-    on load, fails, and signs out, which also ends the SSO session. Every later attempt then
-    lands on the password page again, and a silent refresh can never succeed. We take the token
-    from sessionStorage after each login anyway, so the stored copies are only harmful."""
+    on load, fails, and runs its logout, which also ends the SSO session. We take the token from
+    sessionStorage after each login anyway, so the stored copies can only get in the way."""
     if not loaded.wait(20):
         log.warning("blank platform page did not load; opening the platform anyway")
         return

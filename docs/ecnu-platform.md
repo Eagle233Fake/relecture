@@ -10,7 +10,7 @@
   2. 学校域名下的 cookie：既有 `courses.ecnu.edu.cn` 的 `SESSION`、`route` 等，也有设在 `.ecnu.edu.cn` 上的。只带其中一部分，网关（APISIX）会 302 跳到 `sfwg.ecnu.edu.cn` 的登录页。
 - **登录后有时会停在 SSO 自助页**（`sso-self.ecnu.edu.cn/cas-success/?ticket=…`），不会跳回课程平台。这个页面正在用一次性票据换取会话，**这时候跳走会让登录失效**。Relecture 的做法是：等这个地址停稳几秒后，再重新打开课程平台，这时 SSO 已经登录，会直接进入。
 - Relecture 的流程：在应用自己的窗口里打开课程平台（系统自带的 WebKit，cookie 跨启动保留），让用户自己登录（有验证码，不代填密码）。进入课程平台后，读取 JWT 和课程平台相关的 cookie，保存到数据目录的 `ecnu-session.json`。JWT 过期后，先开一个隐藏窗口重新打开平台：SSO 会话还在就能静默拿到新 JWT；SSO 也失效了，才再弹出登录窗口。
-- **课程平台页面会自己登出 SSO**：平台把 JWT 和 refresh token 也存在 localStorage 里，而 Relecture 窗口（WebKit）的 localStorage 跨启动保留。这两个 token 过期后，平台页面一打开就会用旧 token 去刷新，刷新失败就调用退出，依次跳到 `portal1.ecnu.edu.cn/cas/logout` 和 `sso.ecnu.edu.cn/logout`，连 SSO 一起退出。结果是重新登录一次后又被退出，循环下去，静默续期也永远不会成功。0.4.6 起，登录窗口先打开平台域名下的一个空页面（404 页），清空 localStorage 和 sessionStorage，然后才打开平台。
+- **登录入口要用 `jy-application-resourcemanage-ui/?type=cas`**：这是平台自己的 CAS 入口，会带着“登录后回到课程平台”的参数（service）跳到 SSO，登录后带着票据回到平台，页面拿到 JWT。如果直接打开 `#/home` 而手里没有有效 token，平台会先执行退出，依次经过 `portal1.ecnu.edu.cn/cas/logout`、`sso.ecnu.edu.cn/logout`，最后停在不带 service 的 SSO 登录页。在这里登录后只会进 SSO 自助页（`sso-self`），再打开平台又走一遍退出，于是反复要求登录。0.4.6 以前 Relecture 用的是 `#/home`，0.4.7 改用 `?type=cas`。另外，平台把 JWT 和 refresh token 也存在 localStorage 里，WebKit 会跨启动保留；登录窗口打开平台前会先清掉这些。
 - **JWT 过期时不一定跳转**：有的接口（实测 `course_vod_urls_new`、`list/termYear`、`getAiFunctionShow`）照常返回 200，内容是 `{"status": 10014, "message": "User json web token expired"}`。0.4.2 以前没认出这种情况：取录像地址得到空列表、报“这节课没有回放”，登录检查也误判为已登录。
 
 ## 接口（前缀 `/jy-application-resourcemanage`）
