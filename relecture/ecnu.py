@@ -44,11 +44,11 @@ class PlatformError(Exception):
 
 JWT_KEY = "jy-application-resourcemanage-ui_STORAGE_KEY_JWT_TOKEN"
 UI = HOST + "/jy-application-resourcemanage-ui/"
-# The platform's own CAS entry: it sends the browser to SSO with the platform as the service,
-# so SSO returns here with a ticket. Opening HOME without a token instead runs the platform's
-# logout, which ends at the SSO login page with no service, and a login there lands on the SSO
-# self-service portal rather than back on the platform.
-LOGIN = UI + "?type=cas"
+# Start from the site root, not the UI. The root sits behind the identity gateway (sfwg), which
+# sends a browser without its cookie through SSO and back; only then can the UI's own API calls
+# get through. The UI itself is served without the gateway: opened directly without that cookie,
+# its first API call fails and it runs its logout instead of a login.
+ENTRY = HOST + "/"
 log = logging.getLogger("relecture.ecnu")
 
 
@@ -69,8 +69,11 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
     win.events.closed += lambda *_: closed.set()
     win.events.loaded += lambda *_: loaded.set()
     try:
-        _forget_platform_tokens(win, loaded)
-        win.load_url(LOGIN)
+        if hidden:
+            _forget_platform_tokens(win, loaded)
+        else:
+            _start_clean(win, loaded)
+        win.load_url(ENTRY)
         deadline = time.monotonic() + (25 if hidden else timeout_s)
         nudge_after, last_url, nudged, seen = 0.0, "", False, ""
         while time.monotonic() < deadline:
@@ -83,7 +86,8 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
             page = url.split("?")[0].split("#")[0]  # never log tickets or query strings
             if page != seen:
                 seen = page
-                log.info("login window%s at %s", " (hidden)" if hidden else "", page)
+                log.info("login window%s at %s%s", " (hidden)" if hidden else "", page,
+                         " (with service)" if "service=" in url else "")
             if url.startswith(UI):
                 jwt = win.evaluate_js(f"sessionStorage.getItem('{JWT_KEY}')")
                 if jwt:
@@ -105,7 +109,7 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
                 elif not nudged and time.monotonic() > nudge_after:
                     nudged = True
                     log.info("login window stuck on sso-self, reopening the platform")
-                    win.load_url(LOGIN)
+                    win.load_url(ENTRY)
             time.sleep(1)
         raise NeedInteractive() if hidden else NotLoggedIn("登录超时")
     finally:
@@ -128,6 +132,20 @@ def _forget_platform_tokens(win, loaded: threading.Event) -> None:
         win.evaluate_js("localStorage.clear(); sessionStorage.clear(); true")
     except Exception as e:
         log.warning("could not clear platform storage: %r", e)
+
+
+def _start_clean(win, loaded: threading.Event) -> None:
+    """Before an interactive login, wipe everything the login window's WebKit has kept: cookies
+    and storage for the platform, the identity gateway, SSO and the portal. With an expired
+    session left over, the platform runs its logout and ends on an SSO login page with no
+    service to return to, so each login lands on the SSO self-service portal. A clean window
+    behaves like a fresh browser: the platform sends it to SSO with a return address."""
+    loaded.wait(20)
+    try:
+        win.clear_cookies()  # pywebview: all website data types, not only cookies
+        time.sleep(2)  # WebKit clears asynchronously
+    except Exception as e:
+        log.warning("could not clear the login window's data: %r", e)
 
 
 def _cookies(win) -> list[dict]:
