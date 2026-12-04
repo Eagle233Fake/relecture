@@ -47,6 +47,17 @@ CREATE TABLE IF NOT EXISTS lessons (
     ai_error    TEXT,
     span_start  REAL,                          -- part of the recording our transcription covered,
     span_end    REAL,                          --   in seconds; NULL = the whole recording
+    -- Each lesson can hold two versions; `source` says which one is shown, and transcript,
+    -- polished, summary, summary_by and span_* above mirror it (see select()).
+    p_text      TEXT,                          -- platform transcript
+    p_summary   TEXT,                          -- platform summary
+    p_llm_summary TEXT,                        -- ours, for platform text the platform didn't summarise
+    l_text      TEXT,                          -- our own transcript
+    l_polished  TEXT,
+    l_summary   TEXT,                          -- ours, from the polished local text
+    l_span_start REAL,
+    l_span_end  REAL,
+    class_summary TEXT,                        -- JSON {overview}: the whole class, same on each of its lessons
     updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
@@ -76,12 +87,59 @@ def _migrate(c: sqlite3.Connection) -> None:
                       ("polished", "TEXT"), ("ai_job", "TEXT")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
+    if "p_text" not in have:
+        for col, decl in (("p_text", "TEXT"), ("p_summary", "TEXT"), ("p_llm_summary", "TEXT"),
+                          ("l_text", "TEXT"), ("l_polished", "TEXT"), ("l_summary", "TEXT"),
+                          ("l_span_start", "REAL"), ("l_span_end", "REAL"), ("class_summary", "TEXT")):
+            c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
+        _split_versions(c)
     # Summaries saved before summary_by existed all came from the platform.
     c.execute("UPDATE lessons SET summary_by='platform' WHERE summary IS NOT NULL AND summary_by IS NULL")
     c.execute("UPDATE lessons SET ai_job='digest' WHERE ai_status IS NOT NULL AND ai_job IS NULL")
     if "trim" not in {r[1] for r in c.execute("PRAGMA table_info(courses)")}:
         c.execute("ALTER TABLE courses ADD COLUMN trim INTEGER")
     c.commit()
+
+
+def _split_versions(c: sqlite3.Connection) -> None:
+    """Before lessons kept two versions, each had one transcript in `transcript`. Move it into
+    its version's columns. Our summaries then covered a whole class with one shared overview;
+    that overview becomes the class summary. A platform lesson whose platform summary was
+    replaced by ours gets it back on the next import or refresh."""
+    rows = c.execute("SELECT id, source, transcript, polished, summary, summary_by, span_start, span_end "
+                     "FROM lessons WHERE transcript IS NOT NULL").fetchall()
+    for r in rows:
+        platform_summary = r["summary"] if r["summary_by"] == "platform" else None
+        ours = r["summary"] if r["summary_by"] == "llm" else None
+        overview = json.loads(ours).get("overview") if ours else None
+        if r["source"] == "platform":
+            c.execute("UPDATE lessons SET p_text=?, p_summary=? WHERE id=?", (r["transcript"], platform_summary, r["id"]))
+        else:
+            c.execute("UPDATE lessons SET l_text=?, l_polished=?, l_summary=?, l_span_start=?, l_span_end=?, "
+                      "p_summary=? WHERE id=?",
+                      (r["transcript"], r["polished"], ours, r["span_start"], r["span_end"], platform_summary, r["id"]))
+        if overview:
+            c.execute("UPDATE lessons SET class_summary=? WHERE id=?",
+                      (json.dumps({"overview": overview}, ensure_ascii=False), r["id"]))
+        _mirror(c, r["id"])
+
+
+def _mirror(c: sqlite3.Connection, lesson_id: int) -> None:
+    """Copy the selected version into the columns the rest of the app reads."""
+    c.execute(
+        """UPDATE lessons SET
+             transcript = CASE source WHEN 'platform' THEN p_text ELSE l_text END,
+             polished   = CASE source WHEN 'platform' THEN NULL ELSE l_polished END,
+             summary    = CASE source WHEN 'platform' THEN COALESCE(p_summary, p_llm_summary) ELSE l_summary END,
+             summary_by = CASE source WHEN 'platform' THEN
+                            CASE WHEN p_summary IS NOT NULL THEN 'platform'
+                                 WHEN p_llm_summary IS NOT NULL THEN 'llm' END
+                          ELSE CASE WHEN l_summary IS NOT NULL THEN 'llm' END END,
+             span_start = CASE source WHEN 'platform' THEN NULL ELSE l_span_start END,
+             span_end   = CASE source WHEN 'platform' THEN NULL ELSE l_span_end END
+           WHERE id=?""",
+        (lesson_id,),
+    )
 
 
 @contextmanager
@@ -117,40 +175,50 @@ def upsert_lesson(lesson: dict) -> None:
         )
 
 
-JSON_FIELDS = ("transcript", "polished", "slides", "summary", "mindmap", "points")
+JSON_FIELDS = ("transcript", "polished", "slides", "summary", "mindmap", "points", "p_text", "p_summary",
+               "p_llm_summary", "l_text", "l_polished", "l_summary", "class_summary")
+# Writing any of these changes what the selected version shows.
+VERSION_FIELDS = {"source", "p_text", "p_summary", "p_llm_summary", "l_text", "l_polished", "l_summary",
+                  "l_span_start", "l_span_end"}
 
 
 def set_lesson(lesson_id: int, **fields) -> None:
-    new_text = "transcript" in fields
-    if new_text:
-        fields.setdefault("polished", None)  # a new transcript needs polishing again
+    """Update a lesson. A new transcript of either version drops what was derived from the old
+    one (our polish and summary of it); a new or newly selected text also drops the whole
+    class's course items and summary, which were made from the texts shown."""
+    if "p_text" in fields:
+        fields.setdefault("p_llm_summary", None)
+    if "l_text" in fields:
+        fields.setdefault("l_polished", None)
+        fields.setdefault("l_summary", None)
     for key in JSON_FIELDS:
         if key in fields and not isinstance(fields[key], (str, type(None))):
             fields[key] = json.dumps(fields[key], ensure_ascii=False)
+    shown_before = None
+    if fields.keys() & {"source", "p_text", "l_text"}:
+        r = conn().execute("SELECT source, transcript FROM lessons WHERE id=?", (lesson_id,)).fetchone()
+        shown_before = (r["source"], r["transcript"]) if r else None
     cols = ", ".join(f"{k}=?" for k in fields)
     with tx() as c:
         c.execute(
             f"UPDATE lessons SET {cols}, updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (*fields.values(), lesson_id),
         )
-    if new_text:
-        _class_stale(lesson_id)
+        if fields.keys() & VERSION_FIELDS:
+            _mirror(c, lesson_id)
+    if shown_before is not None:
+        r = conn().execute("SELECT source, transcript FROM lessons WHERE id=?", (lesson_id,)).fetchone()
+        if (r["source"], r["transcript"]) != shown_before:
+            class_stale(lesson_id)
 
 
-def _class_stale(lesson_id: int) -> None:
-    """Course items and our summary cover a whole class; when one lesson's transcript changes
-    they are dropped for every lesson of the class, so the class counts as not extracted.
-    Platform summaries belong to their own lesson and stay."""
+def class_stale(lesson_id: int) -> None:
+    """Course items and the class summary cover a whole class: when the text shown for one of
+    its lessons changes, they are dropped for every lesson of the class."""
     ids = class_of(lesson_id)
     marks = ",".join("?" * len(ids))
     with tx() as c:
-        c.execute(
-            f"""UPDATE lessons SET points=NULL,
-                   summary=CASE WHEN summary_by='llm' THEN NULL ELSE summary END,
-                   summary_by=CASE WHEN summary_by='llm' THEN NULL ELSE summary_by END
-                WHERE id IN ({marks})""",
-            ids,
-        )
+        c.execute(f"UPDATE lessons SET points=NULL, class_summary=NULL WHERE id IN ({marks})", ids)
 
 
 def set_course_trim(course_id: int, trim: bool) -> None:
@@ -172,7 +240,10 @@ def lessons(course_id: int) -> list[dict]:
     rows = conn().execute(
         """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error,
                   platform_text, source, stage_started, span_start, span_end, ai_job, ai_status, ai_error,
-                  points IS NOT NULL AS has_points, polished IS NOT NULL AS has_polished
+                  points IS NOT NULL AS has_points, polished IS NOT NULL AS has_polished,
+                  summary IS NOT NULL AS has_summary, class_summary IS NOT NULL AS has_class_summary,
+                  transcript IS NOT NULL AS has_text,
+                  p_text IS NOT NULL AS has_platform, l_text IS NOT NULL AS has_local
            FROM lessons WHERE course_id=? ORDER BY begin_time""",
         (course_id,),
     ).fetchall()
@@ -267,16 +338,17 @@ def reset_stuck() -> None:
                progress=NULL WHERE status IN ('model','transcribing')"""
         )
         # Platform imports run in memory; ones cut off by a restart go back to new.
-        c.execute("UPDATE lessons SET status='new' WHERE status='queued' AND platform_text=1 AND want_local=0")
+        c.execute("""UPDATE lessons SET status=CASE WHEN transcript IS NULL THEN 'new' ELSE 'done' END
+                     WHERE status='queued' AND platform_text=1 AND want_local=0""")
 
 
-AI_BUSY = ("queued", "polishing", "digesting")
+AI_BUSY = ("queued", "polishing", "summarizing", "digesting")
 
 
-def ai_pending() -> list[tuple[int, str]]:
-    """Lessons queued for or in LLM work when the app last stopped, with the job asked for."""
-    return [(r[0], r[1] or "digest") for r in conn().execute(
-        "SELECT id, ai_job FROM lessons WHERE ai_status IN ('queued','polishing','digesting','running')")]
+def ai_pending() -> list[int]:
+    """Lessons queued for or in LLM work when the app last stopped."""
+    return [r[0] for r in conn().execute(
+        "SELECT id FROM lessons WHERE ai_status IN ('queued','polishing','summarizing','digesting','running')")]
 
 
 def course_points(course_id: int) -> list[dict]:

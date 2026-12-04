@@ -118,8 +118,13 @@ POINTS_TASK = """
 - 没有的类别不用写。一件都没有就返回空列表。
 """
 
+CLASS_TASK = """
+请用三到五句话概括这次课：讲了哪些主题，按什么顺序展开，重点是什么。不要写课程事务（考勤、作业、考试安排），只写讲课内容。
+"""
+CLASS_FORMAT = '"overview": "……"'
+
 SUMMARY_TASK = """
-请为这次课写一份概要：
+请为这节课写一份概要：
 - overview：两三句话说明这次课讲了什么。
 - sections：按讲课的先后分成几段（一般 3 到 8 段），每段有标题、两三句内容说明和起止时间。
 """
@@ -250,17 +255,25 @@ def _part_of(offsets: list[float], t: float) -> int:
     return max((i for i, o in enumerate(offsets) if o <= t), default=0)
 
 
-def digest(settings: dict, course: str, parts: list[list[dict]], want_summary: bool,
+def summarize(settings: dict, course: str, segments: list[dict]) -> dict | None:
+    """One period's summary: an overview and timed sections, times in its own recording."""
+    out, usage = _summary(settings, course, segments)
+    log.info("summary %s: %s", course, usage)
+    return out
+
+
+def _overview(settings: dict, course: str, segs: list[dict]) -> tuple[str, dict]:
+    data, usage = _ask(settings, _prompt(course, segs, CLASS_TASK, CLASS_FORMAT, "一次大学课程的录音转写稿"))
+    return (data.get("overview") or "").strip(), usage
+
+
+def digest(settings: dict, course: str, parts: list[list[dict]], want_overview: bool,
            starts: list[float] | None = None, workers: int = 2) -> dict:
-    """Course items of every kind, plus a summary if asked, for one class given as the
-    transcripts of its periods (each cut to its own part of the recording) and, if known,
-    when each period starts in seconds from the first. Settings choose which kinds are shown, not which are extracted.
-    Returns {"points": [[...] per period] | None, "summary": [{...} per period] | None,
-    "usage": {...}}. Each period's summary shares the class overview and holds the sections
-    that start in it; all times are within that period's own recording."""
-    kinds = bool(settings["llm"].get("kinds"))
-    if not kinds and not want_summary:
-        raise RuntimeError("设置里没有选要提取的内容")
+    """Course items of every kind for one class, given the texts of its periods (each cut to
+    its own part of the recording) and, if known, when each period starts in seconds from the
+    first; plus, if asked, an overview of the whole class. Settings choose which kinds are
+    shown, not which are extracted. Returns {"points": [[...] per period], "overview": str |
+    None, "usage": {...}}; item times are within each period's own recording."""
     offsets, joined = _timeline(parts, starts)
     usage: dict = {}
 
@@ -269,29 +282,19 @@ def digest(settings: dict, course: str, parts: list[list[dict]], want_summary: b
             usage[k] = usage.get(k, 0) + (u.get(k) or 0)
 
     with ThreadPoolExecutor(workers) as pool:
-        summary_job = pool.submit(_summary, settings, course, joined) if want_summary else None
-        found = list(pool.map(lambda w: _window_points(settings, course, w), _windows(joined))) if kinds else []
-        whole, u = summary_job.result() if summary_job else (None, {})
+        overview_job = pool.submit(_overview, settings, course, joined) if want_overview else None
+        found = list(pool.map(lambda w: _window_points(settings, course, w), _windows(joined)))
+        overview, u = overview_job.result() if overview_job else (None, {})
     add(u)
     for _, u in found:
         add(u)
     log.info("digest %s: %d periods, %s", course, len(parts), usage)
 
-    points = None
-    if kinds:
-        points = [[] for _ in parts]
-        for p in _merge([p for ps, _ in found for p in ps]):
-            i = _part_of(offsets, p["start"])
-            points[i].append({**p, "start": max(0.0, p["start"] - offsets[i])})
-
-    summary = None
-    if whole:
-        summary = [{"overview": whole["overview"], "sections": []} for _ in parts]
-        for sec in whole["sections"]:
-            i = _part_of(offsets, sec["start"])
-            summary[i]["sections"].append({**sec, "start": sec["start"] - offsets[i],
-                                           "end": max(sec["start"], sec["end"]) - offsets[i]})
-    return {"points": points, "summary": summary, "usage": usage}
+    points: list[list[dict]] = [[] for _ in parts]
+    for p in _merge([p for ps, _ in found for p in ps]):
+        i = _part_of(offsets, p["start"])
+        points[i].append({**p, "start": max(0.0, p["start"] - offsets[i])})
+    return {"points": points, "overview": overview or None, "usage": usage}
 
 
 # ---------- transcript polishing ----------

@@ -126,6 +126,10 @@ def _lesson(lesson_id: int) -> dict:
     if not d:
         raise HTTPException(404)
     d.pop("audio_path", None)
+    # The shown version is in transcript/polished/summary; the stored copies stay here.
+    d["has_platform"], d["has_local"] = d["p_text"] is not None, d["l_text"] is not None
+    for k in ("p_text", "p_summary", "p_llm_summary", "l_text", "l_polished", "l_summary"):
+        d.pop(k, None)
     d["points"] = _shown(d["points"])
     return d
 
@@ -168,16 +172,33 @@ def transcribe(body: Ids):
     return {"queued": len(body.ids)}
 
 
-@app.post("/api/polish")
-def polish(body: Ids):
-    return {"queued": jobs.enqueue_ai(body.ids, "polish")}
+class OrganizeBody(BaseModel):
+    ids: list[int]
+    redo: bool = False
 
 
-@app.post("/api/points")
-def points(body: Ids):
-    """Course items and a summary for the classes these lessons belong to; polishes first if
-    needed."""
-    return {"queued": jobs.enqueue_ai(body.ids, "digest")}
+@app.post("/api/organize")
+def organize(body: OrganizeBody):
+    """Polish, summarise and extract course items for the classes these lessons belong to,
+    doing what is missing (or, with `redo`, writing summaries and items again)."""
+    return {"queued": jobs.organize(body.ids, redo=body.redo)}
+
+
+class Version(BaseModel):
+    source: str
+
+
+@app.post("/api/lessons/{lesson_id}/use")
+def use_version(lesson_id: int, body: Version):
+    """Show the platform's or our own transcript for this lesson, getting it first if needed."""
+    if body.source not in ("platform", "local"):
+        raise HTTPException(400)
+    l = db.lesson(lesson_id)
+    if not l:
+        raise HTTPException(404)
+    if body.source == "platform" and not l["platform_text"]:
+        raise HTTPException(400, "平台没有这节课的文字稿")
+    return {"result": jobs.use_version(lesson_id, body.source)}
 
 
 def _shown(points: list[dict] | None) -> list[dict] | None:

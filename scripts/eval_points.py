@@ -107,7 +107,7 @@ def run(name: str, only: str = "") -> None:
         t = time.time()
         try:
             parts, starts = db.layout(g, [l["polished"] or l["transcript"] for l in g])
-            out = llm.digest(settings, g[0]["course_name"], parts, want_summary=False, starts=starts)
+            out = llm.digest(settings, g[0]["course_name"], parts, want_overview=False, starts=starts)
             secs = round(time.time() - t)
             return {l["id"]: {"points": out["points"][i], "usage": out["usage"] if i == 0 else {},
                               "seconds": secs} for i, l in enumerate(g)}

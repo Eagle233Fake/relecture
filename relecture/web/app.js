@@ -150,15 +150,15 @@ function doneLabel(l) {
   return l.span_start > 0 ? "本机已转写（只含上课时间）" : "本机已转写（不含下课后）";
 }
 
-const AI_BUSY = ["queued", "polishing", "digesting"];
-const AI_JOB = { polish: "润色", digest: "提取课程事项" };
+const AI_BUSY = ["queued", "polishing", "summarizing", "digesting"];
 
 function aiNote(l) {
-  const job = AI_JOB[l.ai_job] || AI_JOB.digest;
-  if (l.ai_status === "queued") return `<span class="sub">，等待${job}</span>`;
+  if (l.ai_status === "queued") return `<span class="sub">，等待整理</span>`;
   if (l.ai_status === "polishing") return `<span class="sub">，正在润色</span>`;
+  if (l.ai_status === "summarizing") return `<span class="sub">，正在生成概要</span>`;
   if (l.ai_status === "digesting") return `<span class="sub">，正在提取课程事项</span>`;
-  if (l.ai_status === "error") return `<span class="state-error">，${job}失败</span>`;
+  if (l.ai_status === "error") return `<span class="state-error">，整理失败</span>`;
+  if (l.has_points) return `<span class="sub">，已整理</span>`;
   return l.has_polished ? `<span class="sub">，已润色</span>` : "";
 }
 
@@ -212,20 +212,16 @@ function paragraphs(segs) {
 let pollTimer;
 let refreshed = new Set(); // courses whose platform transcripts were re-checked this session
 
-// Each class gets both buttons, acting on its lessons with a recording; each is greyed out
-// when it can't do anything new (the platform has no transcript, or that version is here).
-const canImport = (l) => l.has_video && ["new", "error", "done"].includes(l.status) && l.platform_text && !(l.status === "done" && l.source === "platform");
-const canLocal = (l) => l.has_video && ["new", "error", "done"].includes(l.status) && !(l.status === "done" && (l.source || "local") === "local");
+// "获取" gets each period of a class that has no text yet: the platform's transcript when it
+// has one, otherwise our own. Switching a period to the other version is done in the class.
+const canGet = (l) => l.has_video && !l.has_text && ["new", "error"].includes(l.status);
 
 function actions(ls) {
   if (!ls.some((l) => l.has_video)) return "";
-  const done = ls.find((l) => l.status === "done");
-  const off = (b) => (b ? "" : "disabled");
-  const view = done ? `<a href="#/lesson/${done.id}"><button class="ghost">查看</button></a>` : "";
-  const imp = ls.filter(canImport), local = ls.filter(canLocal);
-  // Importing is the quick way when the platform has a transcript, so it's the filled button.
-  const suggest = imp.some((l) => l.status !== "done") ? "" : "ghost";
-  return `${view}<button class="${suggest}" data-go="${imp.map((l) => l.id)}" ${off(imp.length)}>导入</button><button class="ghost" data-local="${local.map((l) => l.id)}" ${off(local.length)}>本机转写</button>`;
+  const shown = ls.find((l) => l.has_text);
+  const view = shown ? `<a href="#/lesson/${shown.id}"><button class="ghost">查看</button></a>` : "";
+  const get = ls.filter(canGet);
+  return `${view}<button class="${get.length && !shown ? "" : "ghost"}" data-go="${get.map((l) => l.id)}" ${get.length ? "" : "disabled"}>获取</button>`;
 }
 
 // One line per period when a class has several and they differ.
@@ -236,7 +232,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 5; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 6; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -259,10 +255,13 @@ async function viewCourse(id) {
   const course = courses.find((c) => c.id === id);
   const lessons = await api(`/courses/${id}/lessons`);
   const classes = byClass(lessons);
-  const ready = lessons.filter((l) => l.has_video && ["new", "error"].includes(l.status));
-  const idleDone = lessons.filter((l) => l.status === "done" && !AI_BUSY.includes(l.ai_status));
-  const unpolished = idleDone.filter((l) => !l.has_polished);
-  const unpointed = idleDone.filter((l) => !l.has_points);
+  const ready = lessons.filter(canGet);
+  const classes0 = byClass(lessons);
+  // Classes with text, none of it still coming in or being organized, and not organized yet.
+  const toOrganize = classes0
+    .filter((ls) => ls.some((l) => l.has_text) && !ls.some((l) => RUNNING.includes(l.status) || AI_BUSY.includes(l.ai_status)))
+    .filter((ls) => ls.some((l) => l.has_text && !l.has_points))
+    .flat();
   // The toolbar counts classes, like the table rows; course items are extracted per class.
   const nClasses = (ls) => new Set(ls.map((l) => l.cls)).size;
   $("#main").innerHTML = `
@@ -270,8 +269,7 @@ async function viewCourse(id) {
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
       <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</button>
-      <button id="pol" class="ghost" ${unpolished.length ? "" : "disabled"}>润色（${nClasses(unpolished)}）</button>
-      <button id="pts" class="ghost" ${unpointed.length ? "" : "disabled"}>提取课程事项（${nClasses(unpointed)}）</button>
+      <button id="org" class="ghost" ${toOrganize.length ? "" : "disabled"}>整理（${nClasses(toOrganize)}）</button>
       <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</button></a>
       <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
@@ -288,23 +286,10 @@ async function viewCourse(id) {
         )
         .join("")}</tbody>
     </table>`;
-  const byId = Object.fromEntries(lessons.map((l) => [l.id, l]));
-  const ids = (b, key) => b.dataset[key].split(",").map(Number);
-  $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = async () => {
-    const todo = ids(b, "go");
-    if (await replaceOk(todo.map((i) => byId[i]), false)) queue(todo, id);
-  }));
-  $("#main").querySelectorAll("[data-local]").forEach((b) => (b.onclick = async () => {
-    const todo = ids(b, "local");
-    if (await replaceOk(todo.map((i) => byId[i]), true)) queue(todo, id, true);
-  }));
+  $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue(b.dataset.go.split(",").map(Number), id)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
-  $("#pol").onclick = async () => {
-    await api("/polish", { method: "POST", body: { ids: unpolished.map((l) => l.id) } });
-    viewCourse(id);
-  };
-  $("#pts").onclick = async () => {
-    await api("/points", { method: "POST", body: { ids: unpointed.map((l) => l.id) } });
+  $("#org").onclick = async () => {
+    await api("/organize", { method: "POST", body: { ids: toOrganize.map((l) => l.id) } });
     viewCourse(id);
   };
   $("#trim").onchange = async (e) => {
@@ -318,7 +303,10 @@ async function viewCourse(id) {
     bar.hidden = false;
     bar.innerHTML = `<span>${stale.length} 节课是按之前的设置转写的，要重新转写吗？</span>
       <button class="ghost" id="redo-yes">重新转写</button><button class="ghost" id="redo-no">不用</button>`;
-    $("#redo-yes").onclick = () => queue(stale.map((l) => l.id), id, true);
+    $("#redo-yes").onclick = async () => {
+      await api("/transcribe", { method: "POST", body: { ids: stale.map((l) => l.id), local: true } });
+      viewCourse(id);
+    };
     $("#redo-no").onclick = () => (bar.hidden = true);
   };
 
@@ -337,23 +325,31 @@ async function viewCourse(id) {
   }
 }
 
-// Each lesson keeps one transcript. Getting the other kind replaces it, so ask first.
-function replaceOk(ls, local) {
-  const done = ls.filter((l) => l.status === "done");
-  if (!done.length) return Promise.resolve(true);
+function confirmBox(text, ok) {
   const d = $("#confirm");
-  const redo = done.some((l) => l.has_points) ? "，这次课的课程事项要重新提取" : "";
-  d.querySelector("p").textContent = local
-    ? `每节课只保留一份文字稿。本机转写完成后会替换平台文字稿${redo}。平台文字稿之后可以再导入。`
-    : `每节课只保留一份文字稿。导入后会替换本机转写的文字稿${redo}。本机文字稿要重新转写才能找回。`;
-  d.querySelector("[value=ok]").textContent = local ? "本机转写" : "导入";
+  d.querySelector("p").textContent = text;
+  d.querySelector("[value=ok]").textContent = ok;
   d.returnValue = "";
   d.showModal();
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "ok"), { once: true }));
 }
 
-async function queue(ids, courseId, local = false) {
-  await api("/transcribe", { method: "POST", body: { ids, local } });
+// What switching a period to the other version will do, said before it happens.
+function switchText(l, to, auto) {
+  const rest = auto ? "，整堂课的课程事项和概括会重新生成。" : "。之后点“整理”可以重新生成整堂课的课程事项和概括。";
+  if (to === "platform") {
+    return [`切换到线上文字稿后，这一节显示平台的原文和概要${rest}`, "切换"];
+  }
+  if (!l.has_local) {
+    const then = auto ? "转写完会自动润色、生成这一节的概要，并重新生成整堂课的课程事项和概括。" : "转写完再点“整理”，可以润色、生成概要和课程事项。";
+    return [`这一节还没有本机转写，需要先在本机转写，要几分钟。${then}`, "开始转写"];
+  }
+  const what = auto ? "这一节会显示润色后的本机文字稿和它的概要（还没有的会生成）" : "这一节会显示本机转写的文字稿";
+  return [`切换到本机转写后，${what}${rest}`, "切换"];
+}
+
+async function queue(ids, courseId) {
+  await api("/transcribe", { method: "POST", body: { ids } });
   viewCourse(courseId);
 }
 
@@ -389,26 +385,36 @@ function partBody(l, original, cut = Infinity) {
   return body;
 }
 
+// The version switch for one period: 线上 (the platform's transcript) or 本机 (our own).
+function versionSwitch(l) {
+  if (!l.has_video) return "";
+  const fetching = RUNNING.includes(l.status);
+  const on = (src) => (l.transcript && l.source === src ? "on" : "");
+  const busy = fetching || AI_BUSY.includes(l.ai_status);
+  const btn = (src, label, ok) =>
+    `<button type="button" data-use="${src}" data-l="${l.id}" class="${on(src)}" ${ok && !busy ? "" : "disabled"}>${label}</button>`;
+  const note = fetching ? `<span class="sub">${statusCell(l).replace(/<[^>]+>/g, "")}</span>` : "";
+  return `<span class="versions"><span class="seg" role="group">${btn("platform", "线上", l.platform_text)}${btn("local", "本机", true)}</span>${note}</span>`;
+}
+
+const versionName = (l) => (l.source === "platform" ? "线上文字稿" : `本机转写${l.polished ? "，已润色" : ""}`);
+
 async function viewLesson(id, jumpTo = null) {
   const [ls, s] = await Promise.all([api(`/lessons/${id}/class`), api("/settings")]);
   showOriginal = !!s.ui?.original;
+  const auto = s.llm?.auto !== false;
   const l0 = ls[0];
   renderCourses(l0.course_id);
-  const done = ls.filter((l) => l.status === "done" && l.transcript);
+  const done = ls.filter((l) => l.transcript);
   const anyPolished = done.some((l) => l.polished);
   const original = showOriginal || !anyPolished;
   const several = ls.length > 1;
-  // A class summary written for all its periods shares one overview; platform summaries are
-  // per period, so then each period shows its own.
-  const overviews = [...new Set(done.map((l) => l.summary?.overview).filter(Boolean))];
-  const shared = overviews.length === 1 && done.every((l) => l.summary?.overview === overviews[0]) ? overviews[0] : null;
   let body = "";
   ls.forEach((l, i) => {
     const ready = done.includes(l);
     if (several) {
-      const how = ready ? `${l.source === "platform" ? "平台转写" : "本机转写"}${l.polished ? "，已润色" : ""}` : "没有文字稿";
-      body += `<h2 class="part-head" data-part="${l.id}">${partName(l, i)}<span class="sub">${how}</span></h2>`;
-      if (!shared && ready && l.summary?.overview) body += `<p class="overview">${esc(l.summary.overview)}</p>`;
+      body += `<h2 class="part-head" data-part="${l.id}">${partName(l, i)}<span class="sub">${ready ? versionName(l) : "没有文字稿"}</span>${versionSwitch(l)}</h2>`;
+      if (ready && l.summary?.overview) body += `<p class="overview">${esc(l.summary.overview)}</p>`;
     }
     if (ready) {
       const next = done[done.indexOf(l) + 1];
@@ -420,36 +426,47 @@ async function viewLesson(id, jumpTo = null) {
     : null;
   const file = `${l0.course_name}-${(l0.begin_time || "").slice(0, 10)}.txt`;
   const busy = ls.some((l) => AI_BUSY.includes(l.ai_status));
-  const polishLabel = ls.some((l) => l.ai_status === "polishing") ? "正在润色…" : done.every((l) => l.polished) ? "重新润色" : "润色";
-  const ptsLabel = ls.some((l) => l.ai_status === "digesting") ? "正在提取…" : done.every((l) => l.points) ? "重新提取课程事项" : "提取课程事项";
+  const fetching = ls.some((l) => RUNNING.includes(l.status));
+  const organized = done.length && done.every((l) => l.points) && (!several || done[0].class_summary);
+  const orgLabel = busy ? "正在整理…" : organized ? "重新整理" : "整理";
   const toggle = anyPolished
     ? `<div class="seg" role="group"><button type="button" data-original="0" class="${original ? "" : "on"}">润色后</button><button type="button" data-original="1" class="${original ? "on" : ""}">原始</button></div>`
     : "";
   const failed = ls.find((l) => l.ai_status === "error");
-  const sub = several ? fmtWhen(ls) : `${fmtWhen(ls)}，${l0.source === "platform" ? "平台转写" : "本机转写"}${l0.polished ? "，已润色" : ""}`;
+  const overview = several ? done[0]?.class_summary?.overview : l0.summary?.overview;
+  const sub = several ? fmtWhen(ls) : `${fmtWhen(ls)}${l0.transcript ? `，${versionName(l0)}` : ""}`;
   const ids = done.map((l) => l.id);
   $("#main").innerHTML = `
     <div class="reader">
       <div class="head">
         <h1>${esc(l0.course_name)}</h1>
-        <p class="sub">${sub}</p>
-        ${shared || (!several && l0.summary?.overview) ? `<p class="overview">${esc(shared || l0.summary.overview)}</p>` : ""}
+        <p class="sub">${sub}${several ? "" : versionSwitch(l0)}</p>
+        ${overview ? `<p class="overview">${esc(overview)}</p>` : ""}
         <div class="toolbar"><a href="/api/lessons/${l0.id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
-          <button class="ghost" id="pol" ${busy || !ids.length ? "disabled" : ""}>${polishLabel}</button>
-          <button class="ghost" id="pts" ${busy || !ids.length ? "disabled" : ""}>${ptsLabel}</button>${toggle}</div>
-        ${failed ? `<p class="state-error">${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
+          <button class="ghost" id="org" ${busy || fetching || !ids.length ? "disabled" : ""}>${orgLabel}</button>${toggle}</div>
+        ${failed ? `<p class="state-error">整理失败：${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
         ${points ? pointsBlock(points) : ""}
       </div>
       ${body}
     </div>`;
-  $("#pol").onclick = async () => {
-    await api("/polish", { method: "POST", body: { ids } });
+  $("#org").onclick = async () => {
+    if (organized && !(await confirmBox("重新生成这次课的概要、课程事项和整堂课概括。润色过的文字稿保留。", "重新整理"))) return;
+    await api("/organize", { method: "POST", body: { ids, redo: !!organized } });
     viewLesson(id);
   };
-  $("#pts").onclick = async () => {
-    await api("/points", { method: "POST", body: { ids } });
+  $("#main").querySelectorAll("[data-use]").forEach((b) => (b.onclick = async () => {
+    const l = ls.find((x) => x.id === +b.dataset.l);
+    const to = b.dataset.use;
+    if (l.transcript && l.source === to) return;
+    const [text, ok] = switchText(l, to, auto);
+    if (!(await confirmBox(text, ok))) return;
+    try {
+      await api(`/lessons/${l.id}/use`, { method: "POST", body: { source: to } });
+    } catch (e) {
+      toast(e.message);
+    }
     viewLesson(id);
-  };
+  }));
   $("#main").querySelectorAll("[data-original]").forEach((b) => (b.onclick = async () => {
     const want = b.dataset.original === "1";
     if (want === original) return;
@@ -467,7 +484,7 @@ async function viewLesson(id, jumpTo = null) {
   if (jumpTo != null) jump(id, jumpTo);
   else if (id !== l0.id) $(`[data-part="${id}"]`)?.scrollIntoView({ block: "start" });
   clearTimeout(pollTimer);
-  if (busy) pollTimer = setTimeout(() => location.hash.startsWith(`#/lesson/${id}`) && viewLesson(id), 3000);
+  if (busy || fetching) pollTimer = setTimeout(() => location.hash.startsWith(`#/lesson/${id}`) && viewLesson(id), 3000);
 }
 
 // Scroll to the paragraph of lesson `lid` being spoken at `t` seconds and flash it.
@@ -554,8 +571,8 @@ async function viewSettings() {
         <div class="field"><label>API Key</label><input name="llm.api_key" type="password" autocomplete="off" placeholder="${keyPh(s.llm.has_key)}"></div>
         <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
         <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
-        <div class="field"><label>概要</label>
-          <div class="radio"><label><input type="checkbox" name="llm.summary" ${s.llm.summary ? "checked" : ""}>提取课程事项时一起生成</label></div></div>
+        <div class="field"><label>整理</label>
+          <div class="radio"><label><input type="checkbox" name="llm.auto" ${s.llm.auto !== false ? "checked" : ""}>获取文字稿后自动整理</label></div></div>
         <div class="field"><label>课程事项</label>
           <div class="radio">${KINDS.map(([k, label]) => `<label><input type="checkbox" name="llm.kind" value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</label>`).join("")}</div></div>
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
@@ -595,7 +612,7 @@ async function viewSettings() {
       out[sec][key] = v;
     });
     out.asr.trim_to_class = f["asr.trim_to_class"].checked; // unchecked boxes are left out of FormData
-    out.llm.summary = f["llm.summary"].checked;
+    out.llm.auto = f["llm.auto"].checked;
     out.llm.kinds = [...f.querySelectorAll('[name="llm.kind"]:checked')].map((c) => c.value);
     delete out.llm.kind;
     return out;

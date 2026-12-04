@@ -70,10 +70,10 @@ def _import_platform(lesson_id: int) -> None:
             _wake_download.set()
             return
         summary, mindmap = ecnu.platform_summary(lesson_id)
-        db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), mindmap=mindmap, **_summary_fields(lesson_id, summary))
+        db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), mindmap=mindmap)
         db.set_lesson(lesson_id, status="done", progress=1, source="platform",
-                      transcript=transcribe.tidy(segments))
-        _auto_polish(lesson_id)
+                      p_text=transcribe.tidy(segments), p_summary=summary)
+        after_text(lesson_id)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
     except Exception as e:
@@ -81,99 +81,126 @@ def _import_platform(lesson_id: int) -> None:
         db.set_lesson(lesson_id, status="error", error=str(e)[:500])
 
 
-def _summary_fields(lesson_id: int, platform_summary: dict | None) -> dict:
-    """The platform's summary wins; without one, keep a summary the LLM already wrote."""
-    if platform_summary:
-        return {"summary": platform_summary, "summary_by": "platform"}
-    if (db.lesson(lesson_id) or {}).get("summary_by") == "llm":
-        return {}
-    return {"summary": None, "summary_by": None}
-
-
-# ---------- LLM: polishing, course items and summaries ----------
+# ---------- LLM: organizing a class ----------
 #
-# Everything the LLM produces works from the polished transcript: recognition errors
-# ("机械翻译" for 机器翻译, garbled course terms) otherwise turn into wrong items. A
-# "digest" job therefore polishes first when the lesson has no polished text yet.
+# "Organizing" a class brings it to what the user wants to see, doing only what is missing:
+# - each period shown in our own transcription is polished, then summarised from the polished
+#   text (recognition errors otherwise turn into wrong summaries and items);
+# - a period shown in the platform's transcription keeps the platform's text and summary; only
+#   when the platform has no summary do we write one, from its text as it is;
+# - then the class as a whole: course items, and an overview when it has several periods.
+# It runs on its own after a transcript arrives or the shown version is switched, unless the
+# user turned that off; then only when asked.
 
 
-def _auto_polish(lesson_id: int) -> None:
-    """A new transcript is polished right away when a model is set up. Course items are not
-    extracted automatically: the transcript change has marked them for extraction again."""
-    llm_settings = config.load()["llm"]
-    if llm_settings.get("base_url") and llm_settings.get("api_key"):
-        enqueue_ai([lesson_id], "polish")
+def llm_ready(settings: dict | None = None) -> bool:
+    llm_settings = (settings or config.load())["llm"]
+    return bool(llm_settings.get("base_url") and llm_settings.get("api_key"))
 
 
-def enqueue_ai(lesson_ids: list[int], job: str = "digest") -> int:
-    """Queue LLM work: "polish" corrects each lesson's transcript; "digest" extracts course
-    items, and a summary, for each whole class the lessons belong to. Returns how many
-    lessons were queued."""
-    if job == "polish":
-        todo = [[lid] for lid in lesson_ids]
-    else:
-        todo, seen = [], set()
-        for lid in lesson_ids:
-            if lid not in seen:
-                ids = db.class_of(lid)
-                seen.update(ids)
-                todo.append(ids)
+def after_text(lesson_id: int) -> None:
+    """A lesson's shown text arrived or changed: organize its class if that's automatic and
+    no other period of the class is still being transcribed (the last one to finish starts it)."""
+    settings = config.load()
+    if not settings["llm"].get("auto", True) or not llm_ready(settings):
+        return
+    members = [db.lesson(i) for i in db.class_of(lesson_id)]
+    if any(m and m["status"] in RUNNING for m in members):
+        return
+    organize([lesson_id])
+
+
+RUNNING = ("queued", "audio", "downloaded", "model", "transcribing")
+_again: set[int] = set()  # classes (by first lesson) to organize once more after the current run
+_again_lock = threading.Lock()
+
+
+def organize(lesson_ids: list[int], redo: bool = False) -> int:
+    """Queue the classes these lessons belong to for organizing. `redo` writes our summaries
+    and the class's items and overview again even if they exist (polish is kept). Returns how
+    many lessons were queued."""
+    todo, seen = [], set()
+    for lid in lesson_ids:
+        if lid not in seen:
+            ids = db.class_of(lid) or [lid]
+            seen.update(ids)
+            todo.append(ids)
     n = 0
     for ids in todo:
-        members = [l for l in map(db.lesson, ids) if l and l["status"] == "done"]
-        if not members or any(l["ai_status"] in db.AI_BUSY for l in members):
+        members = [l for l in map(db.lesson, ids) if l and l["transcript"]]
+        if not members:
+            continue
+        if any(l["ai_status"] in db.AI_BUSY for l in members):
+            with _again_lock:
+                _again.add(ids[0])
             continue
         for l in members:
-            db.set_lesson(l["id"], ai_job=job, ai_status="queued", ai_error=None)
-        _ai.submit(_run_ai, [l["id"] for l in members], job)
+            db.set_lesson(l["id"], ai_job="organize", ai_status="queued", ai_error=None)
+        _ai.submit(_run_organize, ids, redo)
         n += len(members)
     return n
 
 
-def _run_ai(lesson_ids: list[int], job: str) -> None:
-    def status(**fields):
-        for lid in lesson_ids:
-            db.set_lesson(lid, **fields)
+def _text(lesson: dict) -> list[dict]:
+    return lesson["polished"] or lesson["transcript"]
 
+
+def _run_organize(ids: list[int], redo: bool) -> None:
+    lessons = [l for l in map(db.lesson, ids) if l and l["transcript"]]
     try:
         settings = config.load()
-        lessons = [db.lesson(lid) for lid in lesson_ids]
-        polished = []
-        for lesson in lessons:
-            if not lesson or not lesson["transcript"]:
-                raise RuntimeError("这节课还没有文字稿")
-            text = lesson["polished"]
-            if job == "polish" or not text:
-                db.set_lesson(lesson["id"], ai_status="polishing")
-                keywords = [k for s in lesson.get("slides") or [] for k in s.get("keywords", [])]
-                text, _ = llm.polish(settings, lesson["course_name"], lesson["transcript"], keywords)
-                db.set_lesson(lesson["id"], polished=text, ai_status="queued" if job == "digest" else None)
-            polished.append(text)
-        if job == "digest":
-            status(ai_status="digesting")
-            _digest(lessons, polished, settings)
-        status(ai_status=None)
+        if not llm_ready(settings):
+            raise RuntimeError("没有填大模型的地址或 Key")
+        course = lessons[0]["course_name"]
+        for l in lessons:
+            lid = l["id"]
+            if l["source"] == "local":
+                if not l["l_polished"]:
+                    db.set_lesson(lid, ai_status="polishing")
+                    keywords = [k for s in l.get("slides") or [] for k in s.get("keywords", [])]
+                    text, _ = llm.polish(settings, course, l["l_text"], keywords)
+                    db.set_lesson(lid, l_polished=text)
+                if redo or not l["l_summary"]:
+                    db.set_lesson(lid, ai_status="summarizing")
+                    db.set_lesson(lid, l_summary=llm.summarize(settings, course, db.lesson(lid)["polished"]))
+            elif not l["p_summary"] and (redo or not l["p_llm_summary"]):
+                db.set_lesson(lid, ai_status="summarizing")
+                db.set_lesson(lid, p_llm_summary=llm.summarize(settings, course, l["p_text"]))
+            db.set_lesson(lid, ai_status="queued")
+        lessons = [db.lesson(l["id"]) for l in lessons]
+        several = len(lessons) > 1
+        if redo or any(l["points"] is None for l in lessons) or (several and not lessons[0]["class_summary"]):
+            for l in lessons:
+                db.set_lesson(l["id"], ai_status="digesting")
+            parts, starts = db.layout(lessons, [_text(l) for l in lessons])
+            out = llm.digest(settings, course, parts, several, starts)
+            overview = {"overview": out["overview"]} if out["overview"] else None
+            for l, pts in zip(lessons, out["points"]):
+                db.set_lesson(l["id"], points=pts, class_summary=overview)
+        for l in lessons:
+            db.set_lesson(l["id"], ai_status=None)
     except Exception as e:
-        log.exception("LLM %s for %s failed", job, lesson_ids)
-        status(ai_status="error", ai_error=str(e)[:500])
+        log.exception("organizing %s failed", ids)
+        for l in lessons:
+            db.set_lesson(l["id"], ai_status="error", ai_error=str(e)[:500])
+    with _again_lock:
+        again = ids[0] in _again
+        _again.discard(ids[0])
+    if again:
+        organize(ids)
 
 
-def _digest(lessons: list[dict], polished: list[list[dict]], settings: dict) -> None:
-    # A single lesson keeps the platform's summary; we write one only where there is none, or
-    # redo our own. A class of several periods gets one summary of its own, as the platform
-    # summarises each period separately.
-    want_summary = settings["llm"].get("summary", True) and (
-        len(lessons) > 1 or not lessons[0]["summary"] or lessons[0]["summary_by"] == "llm")
-    parts, starts = db.layout(lessons, polished)
-    out = llm.digest(settings, lessons[0]["course_name"], parts, want_summary, starts)
-    for i, lesson in enumerate(lessons):
-        fields = {}
-        if out["points"] is not None:
-            fields["points"] = out["points"][i]
-        if out["summary"]:
-            fields.update(summary=out["summary"][i], summary_by="llm")
-        if fields:
-            db.set_lesson(lesson["id"], **fields)
+def use_version(lesson_id: int, source: str) -> str:
+    """Show the lesson's platform or local version. If it isn't here yet, get it first; it is
+    shown once it arrives. Returns "switched" or "fetching"."""
+    l = db.lesson(lesson_id)
+    have = l["p_text"] if source == "platform" else l["l_text"]
+    if have:
+        db.set_lesson(lesson_id, source=source)
+        after_text(lesson_id)
+        return "switched"
+    enqueue([lesson_id], local=source == "local")
+    return "fetching"
 
 
 def start() -> None:
@@ -183,10 +210,9 @@ def start() -> None:
     _started = True
     db.reset_stuck()
     pending = db.ai_pending()
-    for lid, _ in pending:
-        db.set_lesson(lid, ai_status=None)  # so enqueue_ai doesn't skip them as busy
-    for job in ("polish", "digest"):
-        enqueue_ai([lid for lid, j in pending if j == job], job)
+    for lid in pending:
+        db.set_lesson(lid, ai_status=None)  # so organize doesn't skip them as busy
+    organize(pending)
     threading.Thread(target=_download_loop, name="relecture-download", daemon=True).start()
     threading.Thread(target=_transcribe_loop, name="relecture-transcribe", daemon=True).start()
     _wake_download.set()
@@ -360,13 +386,13 @@ def _transcribe(lesson_id: int) -> None:
         _lecture_seconds = time.time() - started
         summary, mindmap = ecnu.platform_summary(lesson_id)
         span = window or (None, None)  # recorded so the page can say what was transcribed
-        db.set_lesson(lesson_id, status="done", progress=1, transcript=segments, source="local",
-                      mindmap=mindmap, audio_path=None, span_start=span[0], span_end=span[1],
-                      **_summary_fields(lesson_id, summary))
+        extra = {"p_summary": summary} if summary else {}
+        db.set_lesson(lesson_id, status="done", progress=1, l_text=segments, source="local",
+                      mindmap=mindmap, audio_path=None, l_span_start=span[0], l_span_end=span[1], **extra)
         # The transcript is what we keep; a lecture's audio is ~20 MB. On failure the audio
         # stays, so a retry skips the download.
         audio.unlink(missing_ok=True)
-        _auto_polish(lesson_id)
+        after_text(lesson_id)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
     except Exception as e:
