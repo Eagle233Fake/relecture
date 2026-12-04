@@ -30,7 +30,7 @@ Key 保存在系统钥匙串里。
 
 ## 数据
 
-数据都在 `~/Library/Application Support/Relecture`：课程列表、文字稿、设置、登录状态。转写完成后音频会删掉。`brew uninstall --zap --cask relecture` 会连同这个文件夹一起删掉。
+数据都在 `~/Library/Application Support/Relecture`：课程列表、文字稿、设置、登录状态。转写完成后音频会删掉。设置页的“清除所有数据”会删掉课程、文字稿、整理结果和登录状态，设置、Key 和语音模型保留。`brew uninstall --zap --cask relecture` 会连同这个文件夹一起删掉。
 
 课程录像的版权归学校和授课老师所有，请只用于个人学习。
 

@@ -600,7 +600,11 @@ async function viewSettings() {
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
       </section>
       <button type="submit">保存</button>
-    </form>`;
+    </form>
+    <section class="settings danger">
+      <h2>数据</h2>
+      <div class="field"><span></span><div><button type="button" class="ghost" id="clear">清除所有数据</button></div></div>
+    </section>`;
 
   const f = $("#f");
   const syncAsr = () => {
@@ -644,6 +648,17 @@ async function viewSettings() {
     await api("/settings", { method: "PUT", body: collect() });
     toast("已保存");
     viewSettings();
+  };
+  $("#clear").onclick = async () => {
+    const ok = await confirmBox("删除所有课程、文字稿、整理结果和下载的录音，并退出登录。设置、Key 和语音模型保留。删除后无法恢复。", "清除");
+    if (!ok) return;
+    try {
+      await api("/clear", { method: "POST" });
+    } catch (e) {
+      return toast(e.message);
+    }
+    location.hash = "";
+    location.reload();
   };
   $("#test").onclick = async () => {
     const b = $("#test");

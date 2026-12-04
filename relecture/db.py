@@ -241,6 +241,17 @@ def set_course(course_id: int, **fields) -> None:
         c.execute(f"UPDATE courses SET {cols} WHERE id=?", (*fields.values(), course_id))
 
 
+def clear_all() -> None:
+    """Forget every course and lesson, with their transcripts, summaries and course items.
+    Settings live in their own file and are kept."""
+    with tx() as c:
+        c.execute("DELETE FROM lessons")
+        c.execute("DELETE FROM courses")
+    # Rewrite the file so deleted text doesn't linger in free pages or the WAL.
+    conn().execute("VACUUM")
+    conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
 def course_items(course_id: int) -> tuple[list[list[dict]], int, str]:
     """What the course overview is written from: every class with a recording, each a list of
     its lessons with their course items (all kinds, not only the ones shown); how many lessons

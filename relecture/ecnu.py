@@ -177,8 +177,12 @@ def has_session() -> bool:
     return SESSION_PATH.exists()
 
 
-def logout() -> None:
+def logout(forget_site: bool = False) -> None:
+    """Drop the saved login. `forget_site` also wipes the school sites' cookies in the app's
+    WebKit, so the next login asks for the password instead of signing in silently."""
     SESSION_PATH.unlink(missing_ok=True)
+    if forget_site:
+        _start_clean()
 
 
 # ---------- API ----------

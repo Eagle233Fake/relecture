@@ -73,6 +73,14 @@ def logout():
     return {"ok": True}
 
 
+@app.post("/api/clear")
+async def clear():
+    if (_login_task and not _login_task.done()) or jobs.busy():
+        raise HTTPException(409, "还有课在获取或整理，等它们结束再清除")
+    await asyncio.to_thread(jobs.clear_all)
+    return {"ok": True}
+
+
 # ---------- courses ----------
 
 

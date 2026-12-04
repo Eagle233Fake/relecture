@@ -224,6 +224,27 @@ def _run_course_overview(course_id: int) -> None:
         db.set_course(course_id, overview_status="error", overview_error=str(e)[:500])
 
 
+def busy() -> bool:
+    """Anything being fetched, transcribed or organized."""
+    c = db.conn()
+    return bool(c.execute(
+        f"SELECT 1 FROM lessons WHERE status IN ({','.join('?' * len(RUNNING))}) "
+        f"OR ai_status IN ({','.join('?' * len(db.AI_BUSY))}) LIMIT 1", (*RUNNING, *db.AI_BUSY)).fetchone()
+        or c.execute("SELECT 1 FROM courses WHERE overview_status='busy' LIMIT 1").fetchone())
+
+
+def clear_all() -> None:
+    """Delete all course data, downloaded audio and the platform login. Settings, API keys and
+    the speech model stay."""
+    with _again_lock:
+        _again.clear()
+    db.clear_all()
+    for f in config.AUDIO_DIR.iterdir():
+        if f.is_file():
+            f.unlink(missing_ok=True)
+    ecnu.logout(forget_site=True)
+
+
 def use_version(lesson_id: int, source: str) -> str:
     """Show the lesson's platform or local version. If it isn't here yet, get it first; it is
     shown once it arrives. Returns "switched" or "fetching"."""
