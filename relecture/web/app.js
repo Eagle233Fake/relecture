@@ -200,12 +200,13 @@ function actions(l) {
 }
 
 let introChecked = false;
+const INTRO_VERSION = 2; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
   introChecked = true;
   const s = await api("/settings");
-  if (!s.ui?.seen_intro) $("#intro").showModal();
+  if (s.ui?.seen_intro !== INTRO_VERSION) $("#intro").showModal();
 }
 
 $("#intro-link").onclick = (e) => {
@@ -213,7 +214,7 @@ $("#intro-link").onclick = (e) => {
   $("#intro").showModal();
 };
 $("#intro").addEventListener("close", () => {
-  api("/settings", { method: "PUT", body: { ui: { seen_intro: true } } }).catch(() => {});
+  api("/settings", { method: "PUT", body: { ui: { seen_intro: INTRO_VERSION } } }).catch(() => {});
 });
 
 async function viewCourse(id) {

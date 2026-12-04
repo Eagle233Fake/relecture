@@ -197,6 +197,8 @@ dialog#intro h2 { margin: 0 0 8px; font-size: 18px; }
 dialog#intro p { margin: 0 0 12px; }
 dialog#intro dt { font-weight: 600; margin-top: 12px; }
 dialog#intro dd { margin: 2px 0 0; color: var(--muted); }
+dialog#intro dd ul { margin: 4px 0; padding-left: 1.2em; }
+dialog#intro { max-height: 85vh; overflow-y: auto; }
 dialog#intro form { margin-top: 20px; text-align: right; }
 
 .points { list-style: none; padding: 0; margin: 4px 0 20px; max-width: 46em; }
