@@ -142,7 +142,7 @@ function fmtLeft(sec) {
   return `约 ${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分钟` : ""}`;
 }
 
-const RUNNING = ["queued", "audio", "downloaded", "model", "transcribing"];
+const RUNNING = ["queued", "login", "audio", "downloaded", "model", "transcribing"];
 
 function doneLabel(l) {
   if (l.source === "platform") return "平台已转写";
@@ -166,6 +166,7 @@ function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
   if (l.status === "done") return `<span class="state-done">${doneLabel(l)}</span>${aiNote(l)}`;
   if (RUNNING.includes(l.status)) {
+    if (l.status === "login") return `<span class="state-run">等待登录</span>`;
     const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
     const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
     const left = l.remaining != null ? `，还剩${fmtLeft(l.remaining)}` : "";
@@ -219,7 +220,7 @@ const canGet = (l) => l.has_video && !l.has_text && ["new", "error"].includes(l.
 function actions(ls) {
   if (!ls.some((l) => l.has_video)) return "";
   const shown = ls.find((l) => l.has_text);
-  const view = shown ? `<a href="#/lesson/${shown.id}"><button class="ghost">查看</button></a>` : "";
+  const view = shown ? `<a href="#/lesson/${shown.id}" tabindex="-1"><button class="tonal">查看</button></a>` : "";
   const get = ls.filter(canGet);
   return `${view}<button class="${get.length && !shown ? "" : "ghost"}" data-go="${get.map((l) => l.id)}" ${get.length ? "" : "disabled"}>获取</button>`;
 }
@@ -268,12 +269,13 @@ async function viewCourse(id) {
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
-      <button id="all" class="ghost" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</button>
+      <button id="all" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</button>
       <button id="org" class="ghost" ${toOrganize.length ? "" : "disabled"}>整理（${nClasses(toOrganize)}）</button>
       <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</button></a>
       <button id="ov" class="ghost" ${ov.ready && ov.status !== "busy" ? "" : "disabled"}>${ov.overview ? "重新生成课程概况" : "生成课程概况"}</button>
-      <label class="check"><input type="checkbox" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
+      <label class="check"><input type="checkbox" class="switch" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
     </div>
+    ${lessons.some((l) => l.status === "login") ? `<div class="notice"><span>ECNU 登录已过期，登录后接着获取。</span><button id="relogin">登录</button></div>` : ""}
     <div class="notice" id="redo" hidden></div>
     ${overviewBlock(ov)}
     <table>
@@ -290,6 +292,14 @@ async function viewCourse(id) {
     </table>`;
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue(b.dataset.go.split(",").map(Number), id)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
+  if ($("#relogin")) {
+    $("#relogin").disabled = session.logging_in;
+    $("#relogin").onclick = async () => {
+      await api("/login", { method: "POST" });
+      loadSession();
+      viewCourse(id);
+    };
+  }
   $("#ov").onclick = async () => {
     await api(`/courses/${id}/overview`, { method: "POST" });
     viewCourse(id);
@@ -324,6 +334,7 @@ async function viewCourse(id) {
   }
 
   clearTimeout(pollTimer);
+  if (session.logged_in && lessons.some((l) => l.status === "login")) loadSession();
   if (ov.status === "busy" || lessons.some((l) => RUNNING.includes(l.status) || AI_BUSY.includes(l.ai_status))) {
     pollTimer = setTimeout(() => location.hash === `#/course/${id}` && viewCourse(id), 2000);
   } else {
@@ -341,7 +352,7 @@ function overviewBlock(ov) {
   else if (ov.stale) note = `<p class="notice"><span>${ov.missing ? `有 ${ov.missing} 次课还没整理，` : "课程事项有变化，"}课程概况可能过时了。</span></p>`;
   if (!ov.overview) return note;
   const ref = (r) => `<a href="#/lesson/${r.lesson}?t=${Math.floor(r.start)}"><time>${fmtDay(r)} ${fmtTs(r.start)}</time></a>`;
-  return `<details class="overview" open><summary>课程概况</summary>${note}<dl>${OVERVIEW.map(([k, title]) => `
+  return `<details class="course-overview" open><summary>课程概况</summary>${note}<dl>${OVERVIEW.map(([k, title]) => `
     <dt>${title}</dt><dd>${(ov.overview[k] || []).length
       ? `<ul>${ov.overview[k].map((it) => `<li>${esc(it.text)} ${it.refs.map(ref).join(" ")}</li>`).join("")}</ul>`
       : `<span class="sub">没有提到</span>`}</dd>`).join("")}</dl></details>`;
@@ -594,7 +605,7 @@ async function viewSettings() {
         <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
         <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
         <div class="field"><label>整理</label>
-          <div class="radio"><label><input type="checkbox" name="llm.auto" ${s.llm.auto !== false ? "checked" : ""}>获取文字稿后自动整理</label></div></div>
+          <div class="radio"><label><input type="checkbox" class="switch" name="llm.auto" ${s.llm.auto !== false ? "checked" : ""}>获取文字稿后自动整理</label></div></div>
         <div class="field"><label>课程事项</label>
           <div class="radio">${KINDS.map(([k, label]) => `<label><input type="checkbox" name="llm.kind" value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</label>`).join("")}</div></div>
         <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
@@ -688,6 +699,7 @@ function viewHome() {
 
 function route() {
   clearTimeout(pollTimer);
+  $("#main").scrollTop = 0;
   const h = location.hash.slice(1) || "/";
   let m;
   const fail = (e) => ($("#main").innerHTML = `<p class="empty status-error">${esc(e.message)}</p>`);
@@ -699,6 +711,8 @@ function route() {
 }
 
 window.addEventListener("hashchange", route);
+$("#main").addEventListener("scroll", (e) => $("header").classList.toggle("scrolled", e.target.scrollTop > 0));
+
 (async () => {
   await loadCourses();
   // Not awaited: when the saved login has expired, the check first tries a silent renewal,

@@ -379,6 +379,8 @@ def reset_stuck() -> None:
             """UPDATE lessons SET status=CASE WHEN audio_path IS NULL THEN 'queued' ELSE 'downloaded' END,
                progress=NULL WHERE status IN ('model','transcribing')"""
         )
+        # Before 0.7 a lesson that hit an expired login was marked failed; now it waits for login.
+        c.execute("UPDATE lessons SET status='login', error=NULL WHERE status='error' AND error LIKE 'ECNU 登录已过期%'")
         # Platform imports run in memory; ones cut off by a restart go back to new.
         c.execute("""UPDATE lessons SET status=CASE WHEN transcript IS NULL THEN 'new' ELSE 'done' END
                      WHERE status='queued' AND platform_text=1 AND want_local=0""")

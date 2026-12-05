@@ -17,6 +17,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
+
 from . import awake, config, db, ecnu, llm, media, transcribe
 
 log = logging.getLogger("relecture.jobs")
@@ -61,24 +63,48 @@ def refresh_platform_flags(lessons: list[dict]) -> int:
     return changed
 
 
+# Network hiccups (a TLS handshake timing out, a dropped connection) are common on the way to
+# the platform, especially through a proxy. A job retries them a few times before failing.
+RETRY_WAITS = (5, 20, 60)
+NETWORK_ERROR = "连不上课程平台，稍后再点获取"
+
+
+def _retrying(fn, lesson_id: int) -> None:
+    for wait in (*RETRY_WAITS, None):
+        try:
+            return fn(lesson_id)
+        except httpx.TransportError as e:
+            if wait is None:
+                raise
+            log.info("%s %s: %r, retrying in %ss", fn.__name__, lesson_id, e, wait)
+            time.sleep(wait)
+
+
 def _import_platform(lesson_id: int) -> None:
     try:
-        segments = ecnu.platform_transcript(lesson_id)
-        if not segments:
-            # Flag said yes but nothing came back: fall back to our own transcription.
-            db.set_lesson(lesson_id, platform_text=0, status="queued")
-            _wake_download.set()
-            return
-        summary, mindmap = ecnu.platform_summary(lesson_id)
-        db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), mindmap=mindmap)
-        db.set_lesson(lesson_id, status="done", progress=1, source="platform",
-                      p_text=transcribe.tidy(segments), p_summary=summary)
-        after_text(lesson_id)
+        _retrying(_import_once, lesson_id)
     except ecnu.NotLoggedIn:
-        db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
+        db.set_lesson(lesson_id, status="login", progress=None)
+    except httpx.TransportError as e:
+        log.warning("%s: network error after retries: %r", lesson_id, e)
+        db.set_lesson(lesson_id, status="error", error=NETWORK_ERROR)
     except Exception as e:
         log.exception("import %s failed", lesson_id)
         db.set_lesson(lesson_id, status="error", error=str(e)[:500])
+
+
+def _import_once(lesson_id: int) -> None:
+    segments = ecnu.platform_transcript(lesson_id)
+    if not segments:
+        # Flag said yes but nothing came back: fall back to our own transcription.
+        db.set_lesson(lesson_id, platform_text=0, status="queued")
+        _wake_download.set()
+        return
+    summary, mindmap = ecnu.platform_summary(lesson_id)
+    db.set_lesson(lesson_id, slides=ecnu.slides(lesson_id), mindmap=mindmap)
+    db.set_lesson(lesson_id, status="done", progress=1, source="platform",
+                  p_text=transcribe.tidy(segments), p_summary=summary)
+    after_text(lesson_id)
 
 
 # ---------- LLM: organizing a class ----------
@@ -110,7 +136,7 @@ def after_text(lesson_id: int) -> None:
     organize([lesson_id])
 
 
-RUNNING = ("queued", "audio", "downloaded", "model", "transcribing")
+RUNNING = ("queued", "login", "audio", "downloaded", "model", "transcribing")  # login: waiting for the user to sign in
 _again: set[int] = set()  # classes (by first lesson) to organize once more after the current run
 _again_lock = threading.Lock()
 
@@ -258,6 +284,15 @@ def use_version(lesson_id: int, source: str) -> str:
     return "fetching"
 
 
+def _resume_after_login() -> None:
+    """Lessons that stopped because the login had expired go back in the queue."""
+    rows = db.conn().execute("SELECT id, want_local FROM lessons WHERE status='login'").fetchall()
+    for local in (0, 1):
+        ids = [r["id"] for r in rows if r["want_local"] == local]
+        if ids:
+            enqueue(ids, local=bool(local))
+
+
 def start() -> None:
     global _started
     if _started:
@@ -268,6 +303,9 @@ def start() -> None:
     for lid in pending:
         db.set_lesson(lid, ai_status=None)  # so organize doesn't skip them as busy
     organize(pending)
+    ecnu.on_login(_resume_after_login)
+    if not ecnu.needs_login():
+        _resume_after_login()
     db.conn().execute("UPDATE courses SET overview_status=NULL WHERE overview_status='busy'")
     db.conn().commit()
     if config.load()["llm"].get("auto", True) and llm_ready():
@@ -318,39 +356,46 @@ def _pick_view(views: list[dict]) -> dict:
 
 
 def _download(lesson_id: int) -> None:
-    lesson = db.lesson(lesson_id)
     try:
-        if not lesson["want_local"] and ecnu.ai_flags(lesson_id).get("transferShow"):
-            # The platform finished its own transcript since we last looked.
-            db.set_lesson(lesson_id, platform_text=1)
-            _imports.submit(_import_platform, lesson_id)
-            return
-        audio = config.AUDIO_DIR / f"{lesson_id}.m4a"
-        if not audio.exists():
-            db.set_lesson(lesson_id, status="audio", progress=0, stage_started=time.time())
-            views = ecnu.video_urls(lesson_id)
-            if not views:
-                raise RuntimeError("这节课没有回放")
-            view = _pick_view(views)
-            last = [0.0]
-
-            def on_audio(p: float) -> None:
-                if p - last[0] >= 0.02:
-                    last[0] = p
-                    db.set_lesson(lesson_id, progress=round(p, 3))
-
-            video = config.AUDIO_DIR / f"{lesson_id}.mp4"
-            try:
-                media.download(view["url"], video, on_progress=on_audio)
-                media.copy_audio(video, audio)
-            finally:
-                video.unlink(missing_ok=True)
-        db.set_lesson(lesson_id, status="downloaded", progress=None, audio_path=str(audio))
+        _retrying(_fetch, lesson_id)
     except ecnu.NotLoggedIn:
-        db.set_lesson(lesson_id, status="error", error="ECNU 登录已过期，请重新登录")
+        db.set_lesson(lesson_id, status="login", progress=None)
+    except httpx.TransportError as e:
+        log.warning("%s: network error after retries: %r", lesson_id, e)
+        db.set_lesson(lesson_id, status="error", error=NETWORK_ERROR)
     except Exception as e:  # keep the loop alive
         log.exception("download %s failed", lesson_id)
         db.set_lesson(lesson_id, status="error", error=str(e)[:500])
+
+
+def _fetch(lesson_id: int) -> None:
+    lesson = db.lesson(lesson_id)
+    if not lesson["want_local"] and ecnu.ai_flags(lesson_id).get("transferShow"):
+        # The platform finished its own transcript since we last looked.
+        db.set_lesson(lesson_id, platform_text=1)
+        _imports.submit(_import_platform, lesson_id)
+        return
+    audio = config.AUDIO_DIR / f"{lesson_id}.m4a"
+    if not audio.exists():
+        db.set_lesson(lesson_id, status="audio", progress=0, stage_started=time.time())
+        views = ecnu.video_urls(lesson_id)
+        if not views:
+            raise RuntimeError("这节课没有回放")
+        view = _pick_view(views)
+        last = [0.0]
+
+        def on_audio(p: float) -> None:
+            if p - last[0] >= 0.02:
+                last[0] = p
+                db.set_lesson(lesson_id, progress=round(p, 3))
+
+        video = config.AUDIO_DIR / f"{lesson_id}.mp4"
+        try:
+            media.download(view["url"], video, on_progress=on_audio)
+            media.copy_audio(video, audio)
+        finally:
+            video.unlink(missing_ok=True)
+    db.set_lesson(lesson_id, status="downloaded", progress=None, audio_path=str(audio))
 
 
 # ---------- transcription ----------

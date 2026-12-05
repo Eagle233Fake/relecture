@@ -161,12 +161,30 @@ def refresh() -> bool:
             return False
 
 
+_login_listeners: list = []
+
+
+def on_login(fn) -> None:
+    """Call `fn()` whenever a login (interactive or silent) succeeds."""
+    _login_listeners.append(fn)
+
+
+def needs_login() -> bool:
+    """No saved login, or a silent refresh already found that only the password helps."""
+    return _needs_password or not has_session()
+
+
 def _save_session(jwt: str, cookies: list[dict]) -> None:
     global _needs_password
     _needs_password = False
     cookies = [c for c in cookies if c["domain"].lstrip(".").endswith("ecnu.edu.cn")]
     SESSION_PATH.write_text(json.dumps({"jwt": jwt, "state": {"cookies": cookies}}))
     SESSION_PATH.chmod(0o600)
+    for fn in _login_listeners:
+        try:
+            fn()
+        except Exception:
+            log.exception("after-login hook failed")
 
 
 def _session() -> dict:
