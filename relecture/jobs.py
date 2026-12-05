@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import awake, config, db, ecnu, llm, media, transcribe
+from . import awake, config, db, ecnu, llm, media, slides, transcribe
 
 log = logging.getLogger("relecture.jobs")
 
@@ -268,6 +268,7 @@ def clear_all() -> None:
     for f in config.AUDIO_DIR.iterdir():
         if f.is_file():
             f.unlink(missing_ok=True)
+    slides.clear()
     ecnu.logout(forget_site=True)
 
 

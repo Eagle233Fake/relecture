@@ -8,11 +8,11 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, ecnu, jobs, llm
+from . import config, db, ecnu, jobs, llm, slides
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -152,6 +152,28 @@ def lesson(lesson_id: int):
 def lesson_class(lesson_id: int):
     """Every lesson of the class this one belongs to, in time order."""
     return [_lesson(i) for i in db.class_of(lesson_id) or [lesson_id]]
+
+
+@app.get("/api/lessons/{lesson_id}/slides")
+def class_slides(lesson_id: int):
+    """The class's slide snapshots, each slide once, downloaded on first view."""
+    return [{k: v for k, v in s.items() if k != "file"} for s in slides.class_slides(lesson_id)]
+
+
+@app.get("/api/lessons/{lesson_id}/slides.pdf")
+def class_slides_pdf(lesson_id: int):
+    found = slides.class_slides(lesson_id)
+    if not found:
+        raise HTTPException(404, "这次课没有课件截图")
+    return Response(slides.pdf([s["file"] for s in found]), media_type="application/pdf")
+
+
+@app.get("/api/slides/{lesson_id}/{name}.jpg")
+def slide_image(lesson_id: int, name: str):
+    p = slides.path(lesson_id, name)
+    if not p:
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=31536000, immutable"})
 
 
 @app.get("/api/lessons/{lesson_id}/transcript.txt", response_class=PlainTextResponse)

@@ -162,3 +162,10 @@ form.settings mdui-radio-group { display: flex; gap: 16px; margin-bottom: 12px; 
 @media (prefers-reduced-motion: reduce) {
   .row.flash { animation: none; background: rgb(var(--mdui-color-primary-container)); }
 }
+
+/* ---------- slides of a class ---------- */
+
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; max-width: 1040px; }
+.gallery mdui-card { display: block; overflow: hidden; }
+.gallery img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #fff; }
+.gallery time { display: block; padding: 8px 12px; color: var(--c-variant); font-size: 12px; }

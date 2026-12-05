@@ -225,7 +225,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 7; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 8; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -458,7 +458,8 @@ async function viewLesson(id, jumpTo = null) {
         <p class="sub">${sub}${several ? "" : versionSwitch(l0)}</p>
         ${overview ? `<p class="overview">${esc(overview)}</p>` : ""}
         <div class="toolbar"><mdui-button variant="outlined" href="/api/lessons/${l0.id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}">下载文字稿</mdui-button>
-          <mdui-button variant="tonal" id="org" ${busy || fetching || !ids.length ? "disabled" : ""}>${orgLabel}</mdui-button>${toggle}</div>
+          <mdui-button variant="tonal" id="org" ${busy || fetching || !ids.length ? "disabled" : ""}>${orgLabel}</mdui-button>
+          ${ls.some((l) => l.slides?.length) ? `<mdui-button variant="outlined" href="#/lesson/${l0.id}/slides">课件</mdui-button>` : ""}${toggle}</div>
         ${failed ? `<p class="state-error">整理失败：${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
         ${points ? pointsBlock(points) : ""}
       </div>
@@ -515,6 +516,29 @@ function jump(lid, t, flash = true) {
   row.classList.remove("flash");
   void row.offsetWidth;
   row.classList.add("flash");
+}
+
+// Every slide of a class once, in the order it first came up; each opens the text at that moment.
+async function viewSlides(id) {
+  const ls = await api(`/lessons/${id}/class`);
+  const l0 = ls[0];
+  renderCourses(l0.course_id);
+  const head = `<h1>${esc(l0.course_name)}</h1><p class="sub">${fmtWhen(ls)}</p>`;
+  $("#page").innerHTML = `${head}<p class="sub">正在下载课件截图…</p><mdui-linear-progress></mdui-linear-progress>`;
+  const items = await api(`/lessons/${id}/slides`);
+  if (!location.hash.startsWith(`#/lesson/${id}/slides`)) return;
+  const file = `${l0.course_name}-${(l0.begin_time || "").slice(0, 10)}-课件.pdf`;
+  const several = ls.length > 1;
+  $("#page").innerHTML = `${head}
+    <div class="toolbar">
+      <mdui-button variant="outlined" href="#/lesson/${l0.id}">返回文字稿</mdui-button>
+      <mdui-button href="/api/lessons/${l0.id}/slides.pdf" download="${esc(file)}" ${items.length ? "" : "disabled"}>下载 PDF（${items.length} 页）</mdui-button>
+    </div>
+    ${items.length ? `<div class="gallery">${items.map((s) => `
+      <mdui-card variant="outlined" clickable href="#/lesson/${s.lesson}?t=${Math.floor(s.t)}">
+        <img loading="lazy" src="${s.image}" alt="${esc(s.text.slice(0, 80))}">
+        <time>${several ? `第${s.part + 1}节 ` : ""}${fmtTs(s.t)}</time></mdui-card>`).join("")}</div>`
+      : `<p class="empty">平台没有给这次课生成课件截图。</p>`}`;
 }
 
 const fmtDay = (l) => {
@@ -690,6 +714,7 @@ function route() {
   const fail = (e) => ($("#page").innerHTML = `<p class="empty status-error">${esc(e.message)}</p>`);
   if ((m = h.match(/^\/course\/(\d+)$/))) viewCourse(+m[1]).catch(fail);
   else if ((m = h.match(/^\/course\/(\d+)\/points$/))) viewPoints(+m[1]).catch(fail);
+  else if ((m = h.match(/^\/lesson\/(\d+)\/slides$/))) viewSlides(+m[1]).catch(fail);
   else if ((m = h.match(/^\/lesson\/(\d+)(?:\?t=(\d+))?$/))) viewLesson(+m[1], m[2] != null ? +m[2] : null).catch(fail);
   else if (h === "/settings") viewSettings().catch(fail);
   else viewHome();
