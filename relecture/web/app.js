@@ -16,13 +16,9 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function toast(msg) {
-  const t = $("#toast");
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 3000);
-}
+mdui.setColorScheme("#2E5E4E");
+
+const toast = (message) => mdui.snackbar({ message, placement: "bottom", closeOnOutsideClick: true });
 
 const fmtTs = (s) => {
   s = Math.floor(s);
@@ -45,9 +41,8 @@ async function loadSession() {
   }
   $("#sync").hidden = !session.logged_in;
   if (session.logged_in) {
-    el.innerHTML = `已登录 <a href="#" id="logout">退出</a>`;
-    $("#logout").onclick = async (e) => {
-      e.preventDefault();
+    el.innerHTML = `<mdui-button variant="text" id="logout">退出登录</mdui-button>`;
+    $("#logout").onclick = async () => {
       await api("/logout", { method: "POST" });
       loadSession();
     };
@@ -55,11 +50,11 @@ async function loadSession() {
     el.textContent = "等待登录…";
     loadSession.timer = setTimeout(loadSession, 2000);
   } else if (session.offline) {
-    el.innerHTML = `连不上课程平台 <button class="ghost" id="retry">重试</button>`;
+    el.innerHTML = `连不上课程平台 <mdui-button variant="text" id="retry">重试</mdui-button>`;
     $("#retry").onclick = loadSession;
     loadSession.timer = setTimeout(loadSession, 15000);
   } else {
-    el.innerHTML = `<button id="login">登录</button>`;
+    el.innerHTML = `<mdui-button id="login">登录</mdui-button>`;
     $("#login").onclick = async () => {
       await api("/login", { method: "POST" });
       loadSession();
@@ -85,8 +80,7 @@ async function loadQueue() {
 
 async function syncCourses() {
   const btn = $("#sync");
-  btn.disabled = true;
-  btn.textContent = "同步中…";
+  btn.loading = true;
   try {
     const r = await api("/sync", { method: "POST" });
     await loadCourses();
@@ -95,8 +89,7 @@ async function syncCourses() {
   } catch (e) {
     toast(e.message);
   } finally {
-    btn.disabled = false;
-    btn.textContent = "同步课程";
+    btn.loading = false;
   }
 }
 $("#sync").onclick = syncCourses;
@@ -111,15 +104,13 @@ async function loadCourses() {
 }
 
 function renderCourses(activeId) {
-  $("#courses").innerHTML = courses.length
-    ? courses
-        .map(
-          (c) => `<a class="course ${c.id === activeId ? "active" : ""}" href="#/course/${c.id}">
-            <span>${esc(c.name)}</span><span class="count" title="已转写 / 总节数">${c.transcribed || 0}/${c.lessons}</span>
-            <span class="teachers">${esc(c.teachers)}</span></a>`
-        )
-        .join("")
-    : "";
+  $("#courses").innerHTML = courses
+    .map(
+      (c) => `<mdui-list-item rounded href="#/course/${c.id}" ${c.id === activeId ? "active" : ""}
+        headline="${esc(c.name)}" description="${esc(c.teachers)}">
+        <span slot="end-icon" class="count" title="已转写 / 总节数">${c.transcribed || 0}/${c.lessons}</span></mdui-list-item>`
+    )
+    .join("");
 }
 
 // ---------- views ----------
@@ -170,7 +161,8 @@ function statusCell(l) {
     const p = ["queued", "downloaded"].includes(l.status) || l.progress == null ? 0 : l.progress;
     const pct = ["queued", "downloaded", "model"].includes(l.status) ? "" : ` ${Math.round(p * 100)}%`;
     const left = l.remaining != null ? `，还剩${fmtLeft(l.remaining)}` : "";
-    return `<span class="state-run">${STATUS[l.status]}${pct}${left}<span class="bar"><i style="width:${p * 100}%"></i></span></span>`;
+    const bar = l.status === "queued" || l.status === "model" ? `<mdui-linear-progress></mdui-linear-progress>` : `<mdui-linear-progress value="${p}"></mdui-linear-progress>`;
+    return `<span class="state-run">${STATUS[l.status]}${pct}${left}${bar}</span>`;
   }
   return l.has_video ? "" : `<span class="sub">没有回放</span>`;
 }
@@ -220,9 +212,9 @@ const canGet = (l) => l.has_video && !l.has_text && ["new", "error"].includes(l.
 function actions(ls) {
   if (!ls.some((l) => l.has_video)) return "";
   const shown = ls.find((l) => l.has_text);
-  const view = shown ? `<a href="#/lesson/${shown.id}" tabindex="-1"><button class="tonal">查看</button></a>` : "";
+  const view = shown ? `<mdui-button variant="tonal" href="#/lesson/${shown.id}">查看</mdui-button>` : "";
   const get = ls.filter(canGet);
-  return `${view}<button class="${get.length && !shown ? "" : "ghost"}" data-go="${get.map((l) => l.id)}" ${get.length ? "" : "disabled"}>获取</button>`;
+  return `${view}<mdui-button variant="${get.length && !shown ? "filled" : "outlined"}" data-go="${get.map((l) => l.id)}" ${get.length ? "" : "disabled"}>获取</mdui-button>`;
 }
 
 // One line per period when a class has several and they differ.
@@ -239,14 +231,12 @@ async function maybeShowIntro() {
   if (introChecked) return;
   introChecked = true;
   const s = await api("/settings");
-  if (s.ui?.seen_intro !== INTRO_VERSION) $("#intro").showModal();
+  if (s.ui?.seen_intro !== INTRO_VERSION) $("#intro").open = true;
 }
 
-$("#intro-link").onclick = (e) => {
-  e.preventDefault();
-  $("#intro").showModal();
-};
-$("#intro").addEventListener("close", () => {
+$("#intro-link").onclick = () => ($("#intro").open = true);
+$("#intro-ok").onclick = () => ($("#intro").open = false);
+$("#intro").addEventListener("closed", () => {
   api("/settings", { method: "PUT", body: { ui: { seen_intro: INTRO_VERSION } } }).catch(() => {});
 });
 
@@ -265,31 +255,28 @@ async function viewCourse(id) {
     .flat();
   // The toolbar counts classes, like the table rows; course items are extracted per class.
   const nClasses = (ls) => new Set(ls.map((l) => l.cls)).size;
-  $("#main").innerHTML = `
+  $("#page").innerHTML = `
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub">${esc(course?.teachers || "")}</p>
     <div class="toolbar">
-      <button id="all" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</button>
-      <button id="org" class="ghost" ${toOrganize.length ? "" : "disabled"}>整理（${nClasses(toOrganize)}）</button>
-      <a href="#/course/${id}/points"><button class="ghost" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</button></a>
-      <button id="ov" class="ghost" ${ov.ready && ov.status !== "busy" ? "" : "disabled"}>${ov.overview ? "重新生成课程概况" : "生成课程概况"}</button>
-      <label class="check"><input type="checkbox" class="switch" id="trim" ${course?.trim ? "checked" : ""}>只转写上课时间</label>
+      <mdui-button id="all" ${ready.length ? "" : "disabled"}>全部获取（${nClasses(ready)}）</mdui-button>
+      <mdui-button id="org" variant="tonal" ${toOrganize.length ? "" : "disabled"}>整理（${nClasses(toOrganize)}）</mdui-button>
+      <mdui-button variant="outlined" href="#/course/${id}/points" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</mdui-button>
+      <mdui-button id="ov" variant="outlined" ${ov.ready && ov.status !== "busy" ? "" : "disabled"}>${ov.overview ? "重新生成课程概况" : "生成课程概况"}</mdui-button>
+      <label class="check">只转写上课时间<mdui-switch id="trim" ${course?.trim ? "checked" : ""}></mdui-switch></label>
     </div>
-    ${lessons.some((l) => l.status === "login") ? `<div class="notice"><span>ECNU 登录已过期，登录后接着获取。</span><button id="relogin">登录</button></div>` : ""}
-    <div class="notice" id="redo" hidden></div>
+    ${lessons.some((l) => l.status === "login") ? `<mdui-card variant="filled" class="notice"><span>ECNU 登录已过期，登录后接着获取。</span><mdui-button variant="text" id="relogin">登录</mdui-button></mdui-card>` : ""}
+    <mdui-card variant="filled" class="notice" id="redo" hidden></mdui-card>
     ${overviewBlock(ov)}
-    <table>
-      <thead><tr><th></th><th>上课时间</th><th>状态</th><th></th></tr></thead>
-      <tbody>${classes
-        .map(
-          (ls, i) => `<tr>
-            <td class="num">${i + 1}</td>
-            <td class="when">${fmtWhen(ls)}</td>
-            <td class="state">${classState(ls)}</td>
-            <td class="act">${actions(ls)}</td></tr>`
-        )
-        .join("")}</tbody>
-    </table>`;
+    <mdui-card variant="outlined" class="classes"><mdui-list>${classes
+      .map(
+        (ls, i) => `<mdui-list-item nonclickable>
+          <span slot="icon" class="num">${i + 1}</span>
+          <span class="when">${fmtWhen(ls)}</span>
+          <div slot="description" class="state">${classState(ls)}</div>
+          <span slot="end-icon" class="act">${actions(ls)}</span></mdui-list-item>`
+      )
+      .join("<mdui-divider></mdui-divider>")}</mdui-list></mdui-card>`;
   $("#main").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => queue(b.dataset.go.split(",").map(Number), id)));
   $("#all").onclick = () => queue(ready.map((l) => l.id), id);
   if ($("#relogin")) {
@@ -308,7 +295,7 @@ async function viewCourse(id) {
     await api("/organize", { method: "POST", body: { ids: toOrganize.map((l) => l.id) } });
     viewCourse(id);
   };
-  $("#trim").onchange = async (e) => {
+  $("#trim").addEventListener("change", async (e) => {
     const trim = e.target.checked;
     await api(`/courses/${id}`, { method: "PUT", body: { trim } });
     if (course) course.trim = trim;
@@ -318,13 +305,13 @@ async function viewCourse(id) {
     if (!stale.length) return (bar.hidden = true);
     bar.hidden = false;
     bar.innerHTML = `<span>${stale.length} 节课是按之前的设置转写的，要重新转写吗？</span>
-      <button class="ghost" id="redo-yes">重新转写</button><button class="ghost" id="redo-no">不用</button>`;
+      <mdui-button variant="text" id="redo-no">不用</mdui-button><mdui-button variant="text" id="redo-yes">重新转写</mdui-button>`;
     $("#redo-yes").onclick = async () => {
       await api("/transcribe", { method: "POST", body: { ids: stale.map((l) => l.id), local: true } });
       viewCourse(id);
     };
     $("#redo-no").onclick = () => (bar.hidden = true);
-  };
+  });
 
   if (!refreshed.has(id) && session.logged_in) {
     refreshed.add(id);
@@ -349,23 +336,19 @@ function overviewBlock(ov) {
   let note = "";
   if (ov.status === "busy") note = `<p class="sub">正在生成课程概况…</p>`;
   else if (ov.status === "error") note = `<p class="state-error">生成课程概况失败：${esc(ov.error || "")}</p>`;
-  else if (ov.stale) note = `<p class="notice"><span>${ov.missing ? `有 ${ov.missing} 次课还没整理，` : "课程事项有变化，"}课程概况可能过时了。</span></p>`;
+  else if (ov.stale) note = `<mdui-card variant="filled" class="notice"><span>${ov.missing ? `有 ${ov.missing} 次课还没整理，` : "课程事项有变化，"}课程概况可能过时了。</span></mdui-card>`;
   if (!ov.overview) return note;
   const ref = (r) => `<a href="#/lesson/${r.lesson}?t=${Math.floor(r.start)}"><time>${fmtDay(r)} ${fmtTs(r.start)}</time></a>`;
-  return `<details class="course-overview" open><summary>课程概况</summary>${note}<dl>${OVERVIEW.map(([k, title]) => `
+  return `<mdui-card variant="outlined" class="course-overview"><mdui-collapse accordion value="ov">
+    <mdui-collapse-item value="ov"><div slot="header" class="ov-head">课程概况</div>
+    <div class="ov-body">${note}<dl>${OVERVIEW.map(([k, title]) => `
     <dt>${title}</dt><dd>${(ov.overview[k] || []).length
       ? `<ul>${ov.overview[k].map((it) => `<li>${esc(it.text)} ${it.refs.map(ref).join(" ")}</li>`).join("")}</ul>`
-      : `<span class="sub">没有提到</span>`}</dd>`).join("")}</dl></details>`;
+      : `<span class="sub">没有提到</span>`}</dd>`).join("")}</dl></div></mdui-collapse-item></mdui-collapse></mdui-card>`;
 }
 
-function confirmBox(text, ok) {
-  const d = $("#confirm");
-  d.querySelector("p").textContent = text;
-  d.querySelector("[value=ok]").textContent = ok;
-  d.returnValue = "";
-  d.showModal();
-  return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "ok"), { once: true }));
-}
+const confirmBox = (description, confirmText) =>
+  mdui.confirm({ description, confirmText, cancelText: "取消", closeOnEsc: true, closeOnOverlayClick: true }).then(() => true, () => false);
 
 // What switching a period to the other version will do, said before it happens.
 function switchText(l, to, auto) {
@@ -422,12 +405,11 @@ function partBody(l, original, cut = Infinity) {
 function versionSwitch(l) {
   if (!l.has_video) return "";
   const fetching = RUNNING.includes(l.status);
-  const on = (src) => (l.transcript && l.source === src ? "on" : "");
   const busy = fetching || AI_BUSY.includes(l.ai_status);
-  const btn = (src, label, ok) =>
-    `<button type="button" data-use="${src}" data-l="${l.id}" class="${on(src)}" ${ok && !busy ? "" : "disabled"}>${label}</button>`;
+  const btn = (src, label, ok) => `<mdui-segmented-button value="${src}" ${ok && !busy ? "" : "disabled"}>${label}</mdui-segmented-button>`;
   const note = fetching ? `<span class="sub">${statusCell(l).replace(/<[^>]+>/g, "")}</span>` : "";
-  return `<span class="versions"><span class="seg" role="group">${btn("platform", "线上", l.platform_text)}${btn("local", "本机", true)}</span>${note}</span>`;
+  const cur = l.transcript ? l.source : "";
+  return `<span class="versions"><mdui-segmented-button-group selects="single" data-use="${l.id}" value="${cur}">${btn("platform", "线上", l.platform_text)}${btn("local", "本机", true)}</mdui-segmented-button-group>${note}</span>`;
 }
 
 const versionName = (l) => (l.source === "platform" ? "线上文字稿" : `本机转写${l.polished ? "，已润色" : ""}`);
@@ -463,20 +445,20 @@ async function viewLesson(id, jumpTo = null) {
   const organized = done.length && done.every((l) => l.points) && (!several || done[0].class_summary);
   const orgLabel = busy ? "正在整理…" : organized ? "重新整理" : "整理";
   const toggle = anyPolished
-    ? `<div class="seg" role="group"><button type="button" data-original="0" class="${original ? "" : "on"}">润色后</button><button type="button" data-original="1" class="${original ? "on" : ""}">原始</button></div>`
+    ? `<mdui-segmented-button-group selects="single" id="original" value="${original ? "1" : "0"}"><mdui-segmented-button value="0">润色后</mdui-segmented-button><mdui-segmented-button value="1">原始</mdui-segmented-button></mdui-segmented-button-group>`
     : "";
   const failed = ls.find((l) => l.ai_status === "error");
   const overview = several ? done[0]?.class_summary?.overview : l0.summary?.overview;
   const sub = several ? fmtWhen(ls) : `${fmtWhen(ls)}${l0.transcript ? `，${versionName(l0)}` : ""}`;
   const ids = done.map((l) => l.id);
-  $("#main").innerHTML = `
+  $("#page").innerHTML = `
     <div class="reader">
       <div class="head">
         <h1>${esc(l0.course_name)}</h1>
         <p class="sub">${sub}${several ? "" : versionSwitch(l0)}</p>
         ${overview ? `<p class="overview">${esc(overview)}</p>` : ""}
-        <div class="toolbar"><a href="/api/lessons/${l0.id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}"><button class="ghost">下载文字稿</button></a>
-          <button class="ghost" id="org" ${busy || fetching || !ids.length ? "disabled" : ""}>${orgLabel}</button>${toggle}</div>
+        <div class="toolbar"><mdui-button variant="outlined" href="/api/lessons/${l0.id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}">下载文字稿</mdui-button>
+          <mdui-button variant="tonal" id="org" ${busy || fetching || !ids.length ? "disabled" : ""}>${orgLabel}</mdui-button>${toggle}</div>
         ${failed ? `<p class="state-error">整理失败：${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
         ${points ? pointsBlock(points) : ""}
       </div>
@@ -487,12 +469,13 @@ async function viewLesson(id, jumpTo = null) {
     await api("/organize", { method: "POST", body: { ids, redo: !!organized } });
     viewLesson(id);
   };
-  $("#main").querySelectorAll("[data-use]").forEach((b) => (b.onclick = async () => {
-    const l = ls.find((x) => x.id === +b.dataset.l);
-    const to = b.dataset.use;
-    if (l.transcript && l.source === to) return;
+  $("#main").querySelectorAll("[data-use]").forEach((g) => g.addEventListener("change", async () => {
+    const l = ls.find((x) => x.id === +g.dataset.use);
+    const was = l.transcript ? l.source : "";
+    const to = g.value;
+    if (!to || to === was) return (g.value = was);
     const [text, ok] = switchText(l, to, auto);
-    if (!(await confirmBox(text, ok))) return;
+    if (!(await confirmBox(text, ok))) return (g.value = was);
     try {
       await api(`/lessons/${l.id}/use`, { method: "POST", body: { source: to } });
     } catch (e) {
@@ -500,8 +483,9 @@ async function viewLesson(id, jumpTo = null) {
     }
     viewLesson(id);
   }));
-  $("#main").querySelectorAll("[data-original]").forEach((b) => (b.onclick = async () => {
-    const want = b.dataset.original === "1";
+  $("#original")?.addEventListener("change", async (e) => {
+    if (!e.target.value) return (e.target.value = original ? "1" : "0");
+    const want = e.target.value === "1";
     if (want === original) return;
     // Keep the paragraph at the top of the screen in view: the two texts differ in length.
     const rowsBefore = [...$("#main").querySelectorAll(".row[data-t]")];
@@ -509,7 +493,7 @@ async function viewLesson(id, jumpTo = null) {
     await api("/settings", { method: "PUT", body: { ui: { original: want } } });
     await viewLesson(id);
     if (top) jump(+top.dataset.l, +top.dataset.t, false);
-  }));
+  });
   $("#main").querySelectorAll("[data-jump]").forEach((a) => (a.onclick = (e) => {
     e.preventDefault();
     jump(+a.dataset.l, +a.dataset.jump);
@@ -556,7 +540,7 @@ async function viewPoints(id) {
     kind,
     items: lessons.flatMap((l) => l.points.filter((p) => p.kind === kind).map((p) => ({ ...p, l }))),
   })).filter((g) => g.items.length);
-  $("#main").innerHTML = `
+  $("#page").innerHTML = `
     <h1>${esc(course?.name || "")}</h1>
     <p class="sub"><a href="#/course/${id}">返回课程</a></p>
     ${groups.length ? groups.map((g) => `
@@ -570,88 +554,88 @@ async function viewSettings() {
   renderCourses();
   const s = await api("/settings");
   const keyPh = (has) => (has ? "已保存" : "");
-  $("#main").innerHTML = `
+  const presets = [
+    ["https://chat.ecnu.edu.cn/open/api/v1|ecnu-plus", "ChatECNU"],
+    ["https://api.openai.com/v1|gpt-4o-mini", "OpenAI"],
+    ["https://api.deepseek.com/v1|deepseek-chat", "DeepSeek"],
+    ["custom", "自定义"],
+  ];
+  $("#page").innerHTML = `
     <h1>设置</h1>
     <form class="settings" id="f">
       <section>
         <h2>转写</h2>
-        <div class="field"><label>方式</label>
-          <div class="radio">
-            <label><input type="radio" name="asr.mode" value="local" ${s.asr.mode === "local" ? "checked" : ""}>本机 Whisper</label>
-            <label><input type="radio" name="asr.mode" value="api" ${s.asr.mode === "api" ? "checked" : ""}>在线接口</label>
-          </div></div>
+        <mdui-radio-group id="asr-mode" value="${esc(s.asr.mode)}">
+          <mdui-radio value="local">本机 Whisper</mdui-radio>
+          <mdui-radio value="api">在线接口</mdui-radio>
+        </mdui-radio-group>
         <div data-asr="local">
-          <div class="field"><label>模型</label><input name="asr.local_model" value="${esc(s.asr.local_model)}"></div>
+          <mdui-text-field variant="outlined" label="模型" data-k="asr.local_model" value="${esc(s.asr.local_model)}"></mdui-text-field>
         </div>
         <div data-asr="api">
-          <div class="field"><label>Base URL</label><input name="asr.base_url" value="${esc(s.asr.base_url)}" placeholder="https://api.openai.com/v1"></div>
-          <div class="field"><label>API Key</label><input name="asr.api_key" type="password" autocomplete="off" placeholder="${keyPh(s.asr.has_key)}"></div>
-          <div class="field"><label>模型</label><input name="asr.model" value="${esc(s.asr.model)}"></div>
+          <mdui-text-field variant="outlined" label="Base URL" data-k="asr.base_url" value="${esc(s.asr.base_url)}" placeholder="https://api.openai.com/v1"></mdui-text-field>
+          <mdui-text-field variant="outlined" label="API Key" data-k="asr.api_key" type="password" toggle-password autocomplete="off" helper="${keyPh(s.asr.has_key)}"></mdui-text-field>
+          <mdui-text-field variant="outlined" label="模型" data-k="asr.model" value="${esc(s.asr.model)}"></mdui-text-field>
         </div>
-        <div class="field"><label>范围</label>
-          <div class="radio"><label><input type="checkbox" name="asr.trim_to_class" ${s.asr.trim_to_class ? "checked" : ""}>只转写上课时间</label></div></div>
+        <label class="switch-row">只转写上课时间<mdui-switch id="trim-default" ${s.asr.trim_to_class ? "checked" : ""}></mdui-switch></label>
       </section>
       <section>
         <h2>大模型</h2>
-        <div class="field"><label>服务</label>
-          <select id="preset">
-            <option value="https://chat.ecnu.edu.cn/open/api/v1|ecnu-plus">ChatECNU</option>
-            <option value="https://api.openai.com/v1|gpt-4o-mini">OpenAI</option>
-            <option value="https://api.deepseek.com/v1|deepseek-chat">DeepSeek</option>
-            <option value="">自定义</option>
-          </select></div>
-        <div class="field"><label>Base URL</label><input name="llm.base_url" value="${esc(s.llm.base_url)}"></div>
-        <div class="field"><label>API Key</label><input name="llm.api_key" type="password" autocomplete="off" placeholder="${keyPh(s.llm.has_key)}"></div>
-        <div class="field" id="ecnu-key" hidden><span></span><p class="hint">在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p></div>
-        <div class="field"><label>模型</label><input name="llm.model" value="${esc(s.llm.model)}"></div>
-        <div class="field"><label>整理</label>
-          <div class="radio"><label><input type="checkbox" class="switch" name="llm.auto" ${s.llm.auto !== false ? "checked" : ""}>获取文字稿后自动整理</label></div></div>
-        <div class="field"><label>课程事项</label>
-          <div class="radio">${KINDS.map(([k, label]) => `<label><input type="checkbox" name="llm.kind" value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</label>`).join("")}</div></div>
-        <div class="field"><span></span><div><button type="button" class="ghost" id="test">测试连接</button></div></div>
+        <mdui-select variant="outlined" label="服务" id="preset">
+          ${presets.map(([v, label]) => `<mdui-menu-item value="${v}">${label}</mdui-menu-item>`).join("")}
+        </mdui-select>
+        <mdui-text-field variant="outlined" label="Base URL" data-k="llm.base_url" value="${esc(s.llm.base_url)}"></mdui-text-field>
+        <mdui-text-field variant="outlined" label="API Key" data-k="llm.api_key" type="password" toggle-password autocomplete="off" helper="${keyPh(s.llm.has_key)}"></mdui-text-field>
+        <p class="hint" id="ecnu-key" hidden>在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p>
+        <mdui-text-field variant="outlined" label="模型" data-k="llm.model" value="${esc(s.llm.model)}"></mdui-text-field>
+        <label class="switch-row">获取文字稿后自动整理<mdui-switch id="auto" ${s.llm.auto !== false ? "checked" : ""}></mdui-switch></label>
+        <h3>课程事项</h3>
+        <div class="kinds">${KINDS.map(([k, label]) => `<mdui-checkbox value="${k}" ${(s.llm.kinds || []).includes(k) ? "checked" : ""}>${label}</mdui-checkbox>`).join("")}</div>
+        <div class="actions"><mdui-button variant="outlined" id="test">测试连接</mdui-button></div>
       </section>
-      <button type="submit">保存</button>
+      <mdui-button type="submit" id="save">保存</mdui-button>
     </form>
     <section class="settings danger">
       <h2>数据</h2>
-      <div class="field"><span></span><div><button type="button" class="ghost" id="clear">清除所有数据</button></div></div>
+      <mdui-button variant="outlined" id="clear">清除所有数据</mdui-button>
     </section>`;
 
   const f = $("#f");
-  const syncAsr = () => {
-    const mode = f.querySelector('[name="asr.mode"]:checked').value;
-    f.querySelectorAll("[data-asr]").forEach((el) => (el.hidden = el.dataset.asr !== mode));
-  };
-  f.querySelectorAll('[name="asr.mode"]').forEach((r) => (r.onchange = syncAsr));
+  const field = (k) => f.querySelector(`[data-k="${k}"]`);
+  const mode = $("#asr-mode");
+  const syncAsr = () => f.querySelectorAll("[data-asr]").forEach((el) => (el.hidden = el.dataset.asr !== mode.value));
+  mode.addEventListener("change", syncAsr);
   syncAsr();
 
   const preset = $("#preset");
   const matchPreset = () => {
-    const cur = f["llm.base_url"].value;
-    const opt = [...preset.options].find((o) => o.value && o.value.split("|")[0] === cur);
-    preset.value = opt ? opt.value : "";
+    const cur = field("llm.base_url").value;
+    const hit = presets.find(([v]) => v !== "custom" && v.split("|")[0] === cur);
+    preset.value = hit ? hit[0] : "custom";
     $("#ecnu-key").hidden = !cur.startsWith("https://chat.ecnu.edu.cn/");
   };
+  // Wait for the fields to render before reading their values.
+  await customElements.whenDefined("mdui-text-field");
   matchPreset();
-  preset.onchange = () => {
-    if (!preset.value) return;
+  preset.addEventListener("change", () => {
+    if (!preset.value || preset.value === "custom") return;
     const [url, model] = preset.value.split("|");
-    f["llm.base_url"].value = url;
-    f["llm.model"].value = model;
+    field("llm.base_url").value = url;
+    field("llm.model").value = model;
     matchPreset();
-  };
-  f["llm.base_url"].oninput = matchPreset;
+  });
+  field("llm.base_url").addEventListener("input", matchPreset);
 
   const collect = () => {
-    const out = { asr: {}, llm: {} };
-    new FormData(f).forEach((v, k) => {
-      const [sec, key] = k.split(".");
-      out[sec][key] = v;
+    const out = { asr: { mode: mode.value }, llm: {} };
+    f.querySelectorAll("[data-k]").forEach((el) => {
+      const [sec, key] = el.dataset.k.split(".");
+      if (el.type === "password" && !el.value) return; // a blank key field keeps the saved key
+      out[sec][key] = el.value;
     });
-    out.asr.trim_to_class = f["asr.trim_to_class"].checked; // unchecked boxes are left out of FormData
-    out.llm.auto = f["llm.auto"].checked;
-    out.llm.kinds = [...f.querySelectorAll('[name="llm.kind"]:checked')].map((c) => c.value);
-    delete out.llm.kind;
+    out.asr.trim_to_class = $("#trim-default").checked;
+    out.llm.auto = $("#auto").checked;
+    out.llm.kinds = [...f.querySelectorAll(".kinds mdui-checkbox")].filter((c) => c.checked).map((c) => c.value);
     return out;
   };
   f.onsubmit = async (e) => {
@@ -660,6 +644,7 @@ async function viewSettings() {
     toast("已保存");
     viewSettings();
   };
+  $("#save").onclick = () => f.requestSubmit();
   $("#clear").onclick = async () => {
     const ok = await confirmBox("删除所有课程、文字稿、整理结果和下载的录音，并退出登录。设置、Key 和语音模型保留。删除后无法恢复。", "清除");
     if (!ok) return;
@@ -673,7 +658,7 @@ async function viewSettings() {
   };
   $("#test").onclick = async () => {
     const b = $("#test");
-    b.disabled = true;
+    b.loading = true;
     try {
       await api("/settings", { method: "PUT", body: collect() });
       await api("/settings/test-llm", { method: "POST" });
@@ -681,7 +666,7 @@ async function viewSettings() {
     } catch (e) {
       toast(e.message);
     } finally {
-      b.disabled = false;
+      b.loading = false;
     }
   };
 }
@@ -689,9 +674,9 @@ async function viewSettings() {
 function viewHome() {
   renderCourses();
   if (!session.logged_in && !courses.length) {
-    $("#main").innerHTML = `<p class="empty">登录学校账号后同步课程。</p>`;
+    $("#page").innerHTML = `<p class="empty">登录学校账号后同步课程。</p>`;
   } else if (!courses.length) {
-    $("#main").innerHTML = `<p class="empty">还没有课程。</p>`;
+    $("#page").innerHTML = `<p class="empty">还没有课程。</p>`;
   } else {
     location.hash = `#/course/${courses[0].id}`;
   }
@@ -702,7 +687,7 @@ function route() {
   $("#main").scrollTop = 0;
   const h = location.hash.slice(1) || "/";
   let m;
-  const fail = (e) => ($("#main").innerHTML = `<p class="empty status-error">${esc(e.message)}</p>`);
+  const fail = (e) => ($("#page").innerHTML = `<p class="empty status-error">${esc(e.message)}</p>`);
   if ((m = h.match(/^\/course\/(\d+)$/))) viewCourse(+m[1]).catch(fail);
   else if ((m = h.match(/^\/course\/(\d+)\/points$/))) viewPoints(+m[1]).catch(fail);
   else if ((m = h.match(/^\/lesson\/(\d+)(?:\?t=(\d+))?$/))) viewLesson(+m[1], m[2] != null ? +m[2] : null).catch(fail);
@@ -711,7 +696,17 @@ function route() {
 }
 
 window.addEventListener("hashchange", route);
-$("#main").addEventListener("scroll", (e) => $("header").classList.toggle("scrolled", e.target.scrollTop > 0));
+// The drawer stays open beside the content in a wide window and slides over it in a narrow one.
+const drawer = $("#drawer");
+const fitDrawer = () => {
+  const narrow = innerWidth < 840;
+  if (narrow !== drawer.modal) drawer.open = !narrow;
+  drawer.modal = narrow;
+};
+fitDrawer();
+addEventListener("resize", fitDrawer);
+$("#menu").onclick = () => (drawer.open = !drawer.open);
+window.addEventListener("hashchange", () => drawer.modal && (drawer.open = false));
 
 (async () => {
   await loadCourses();
