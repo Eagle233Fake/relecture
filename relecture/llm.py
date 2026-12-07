@@ -6,6 +6,7 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import time
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -152,17 +153,53 @@ def _prompt(course: str, segments: list[dict], task: str, fmt: str, what: str) -
             + TAIL.format(format="{" + fmt + "}", transcript=_lines(segments)))
 
 
+class BadReply(RuntimeError):
+    """The model's reply wasn't the JSON asked for."""
+
+
+def _repair(text: str) -> str:
+    """Escape double quotes the model left bare inside a string, as in "老师说"不交作业"会扣分".
+    A quote inside a string closes it only when what follows is , : } ] or the end."""
+    out, in_str, i = [], False, 0
+    while i < len(text):
+        ch = text[i]
+        if in_str and ch == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == '"':
+            if not in_str:
+                in_str = True
+            else:
+                rest = text[i + 1:].lstrip()
+                if not rest or rest[0] in ",:}]":
+                    in_str = False
+                else:
+                    out.append('\\"')
+                    i += 1
+                    continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _json(text: str) -> dict:
     text = text.strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-    start = text.find("{")
-    if start < 0:
-        raise RuntimeError("大模型没有返回 JSON")
-    # Read the first object and ignore anything the model wrote after it.
-    try:
-        return json.JSONDecoder().raw_decode(text, start)[0]
-    except json.JSONDecodeError:
-        return json.loads(text[start : text.rfind("}") + 1])
+    starts = [i for i in (text.find("{"), text.find("[")) if i >= 0]
+    if not starts:
+        raise BadReply("no JSON")
+    start = min(starts)
+    # Read the first value and ignore anything the model wrote after it.
+    for candidate in (text, _repair(text)):
+        try:
+            value = json.JSONDecoder().raw_decode(candidate, start)[0]
+        except json.JSONDecodeError:
+            continue
+        # Asked for {"points": [...]}, the model sometimes answers with the bare list,
+        # most often [] for a stretch with nothing to report.
+        return {"points": value} if isinstance(value, list) else value
+    raise BadReply("unreadable JSON")
 
 
 # One class is often several 45-minute periods recorded separately. Their transcripts are laid
@@ -225,14 +262,54 @@ def _merge(points: list[dict]) -> list[dict]:
     return out
 
 
+def explain(e: Exception) -> str:
+    """What went wrong talking to the model, said plainly, for the 整理失败 line."""
+    import openai
+
+    if isinstance(e, BadReply) and "“整理”" in str(e):
+        return str(e)
+    if isinstance(e, openai.AuthenticationError):
+        return "大模型的 Key 不对或已失效。"
+    if isinstance(e, openai.RateLimitError):
+        return "大模型这会儿请求太多或额度用完了，过一会儿再点“整理”。"
+    if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError)):
+        return "连不上大模型服务，检查网络后再点“整理”。"
+    if isinstance(e, openai.APIStatusError):
+        return f"大模型服务出错（{e.status_code}），过一会儿再点“整理”。"
+    return str(e)
+
+
+ASK_TRIES = 3
+BUSY_WAITS = (10, 30, 60)  # seconds to wait when the service says too many requests
+
+
 def _ask(settings: dict, prompt: str) -> tuple[dict, dict]:
-    r = client(settings).chat.completions.create(
-        model=settings["llm"]["model"],
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
-    usage = r.usage.model_dump() if r.usage else {}
-    return _json(r.choices[0].message.content or ""), usage
+    """Ask for a JSON answer. A reply that can't be read is asked for again: the next one is
+    usually fine."""
+    import openai
+
+    for attempt in range(ASK_TRIES):
+        for wait in BUSY_WAITS + (None,):
+            try:
+                r = client(settings).chat.completions.create(
+                    model=settings["llm"]["model"],
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.2,
+                )
+                break
+            except openai.RateLimitError:
+                # ChatECNU allows a few requests at a time; the app's other work may hold them.
+                if wait is None:
+                    raise
+                log.info("LLM busy, waiting %ss", wait)
+                time.sleep(wait)
+        usage = r.usage.model_dump() if r.usage else {}
+        reply = r.choices[0].message.content or ""
+        try:
+            return _json(reply), usage
+        except BadReply:
+            log.warning("unreadable LLM reply (try %d): %r", attempt + 1, reply[:2000])
+    raise BadReply("大模型返回的内容格式不对，连试 3 次都这样。过一会儿再点“整理”。")
 
 
 def _window_points(settings: dict, course: str, segs: list[dict]) -> tuple[list[dict], dict]:

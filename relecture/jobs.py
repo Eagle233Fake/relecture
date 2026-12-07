@@ -210,13 +210,13 @@ def _run_organize(ids: list[int], redo: bool) -> None:
             for l, pts in zip(lessons, out["points"]):
                 db.set_lesson(l["id"], points=pts, class_summary=overview)
         for l in lessons:
-            db.set_lesson(l["id"], ai_status=None)
+            db.set_lesson(l["id"], ai_status=None, ai_error=None)
         if settings["llm"].get("auto", True):
             course_overview(lessons[0]["course_id"])
     except Exception as e:
         log.exception("organizing %s failed", ids)
         for l in lessons:
-            db.set_lesson(l["id"], ai_status="error", ai_error=str(e)[:500])
+            db.set_lesson(l["id"], ai_status="error", ai_error=llm.explain(e)[:500])
     with _again_lock:
         again = ids[0] in _again
         _again.discard(ids[0])
@@ -253,7 +253,7 @@ def _run_course_overview(course_id: int) -> None:
         db.set_course(course_id, overview=out, overview_sig=sig, overview_status=None)
     except Exception as e:
         log.exception("course overview %s failed", course_id)
-        db.set_course(course_id, overview_status="error", overview_error=str(e)[:500])
+        db.set_course(course_id, overview_status="error", overview_error=llm.explain(e)[:500])
 
 
 def busy() -> bool:

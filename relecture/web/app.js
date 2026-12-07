@@ -459,7 +459,7 @@ async function viewLesson(id, jumpTo = null) {
         <div class="toolbar"><mdui-button variant="outlined" href="/api/lessons/${l0.id}/transcript.txt${original ? "?original=1" : ""}" download="${esc(file)}">下载文字稿</mdui-button>
           <mdui-button variant="tonal" id="org" ${busy || fetching || !ids.length ? "disabled" : ""}>${orgLabel}</mdui-button>
           ${ls.some((l) => l.slides?.length) ? `<mdui-button variant="outlined" href="#/lesson/${l0.id}/slides">课件</mdui-button>` : ""}${toggle}</div>
-        ${failed ? `<p class="state-error">整理失败：${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? `，<a href="#/settings">去设置</a>` : ""}</p>` : ""}
+        ${failed ? `<p class="state-error">整理失败：${esc(failed.ai_error)}${/Key/.test(failed.ai_error || "") ? ` <a href="#/settings">去设置</a>` : ""}</p>` : ""}
         ${points ? pointsBlock(points) : ""}
       </div>
       ${body}
