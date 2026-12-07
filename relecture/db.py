@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     -- polished, summary, summary_by and span_* above mirror it (see select()).
     p_text      TEXT,                          -- platform transcript
     p_summary   TEXT,                          -- platform summary
+    p_polished  TEXT,                          -- ours: the platform transcript, corrected
     p_llm_summary TEXT,                        -- ours, for platform text the platform didn't summarise
     l_text      TEXT,                          -- our own transcript
     l_polished  TEXT,
@@ -102,6 +103,8 @@ def _migrate(c: sqlite3.Connection) -> None:
     c.execute("UPDATE lessons SET summary_by='platform' WHERE summary IS NOT NULL AND summary_by IS NULL")
     c.execute("UPDATE lessons SET ai_job='digest' WHERE ai_status IS NOT NULL AND ai_job IS NULL")
     course_cols = {r[1] for r in c.execute("PRAGMA table_info(courses)")}
+    if "p_polished" not in {r[1] for r in c.execute("PRAGMA table_info(lessons)")}:
+        c.execute("ALTER TABLE lessons ADD COLUMN p_polished TEXT")
     for col in ("trim INTEGER", "overview TEXT", "overview_sig TEXT", "overview_status TEXT", "overview_error TEXT"):
         if col.split()[0] not in course_cols:
             c.execute(f"ALTER TABLE courses ADD COLUMN {col}")
@@ -136,7 +139,7 @@ def _mirror(c: sqlite3.Connection, lesson_id: int) -> None:
     c.execute(
         """UPDATE lessons SET
              transcript = CASE source WHEN 'platform' THEN p_text ELSE l_text END,
-             polished   = CASE source WHEN 'platform' THEN NULL ELSE l_polished END,
+             polished   = CASE source WHEN 'platform' THEN p_polished ELSE l_polished END,
              summary    = CASE source WHEN 'platform' THEN COALESCE(p_summary, p_llm_summary) ELSE l_summary END,
              summary_by = CASE source WHEN 'platform' THEN
                             CASE WHEN p_summary IS NOT NULL THEN 'platform'
@@ -182,10 +185,10 @@ def upsert_lesson(lesson: dict) -> None:
         )
 
 
-JSON_FIELDS = ("transcript", "polished", "slides", "summary", "mindmap", "points", "p_text", "p_summary",
+JSON_FIELDS = ("transcript", "polished", "slides", "summary", "mindmap", "points", "p_text", "p_summary", "p_polished",
                "p_llm_summary", "l_text", "l_polished", "l_summary", "class_summary")
 # Writing any of these changes what the selected version shows.
-VERSION_FIELDS = {"source", "p_text", "p_summary", "p_llm_summary", "l_text", "l_polished", "l_summary",
+VERSION_FIELDS = {"source", "p_text", "p_summary", "p_polished", "p_llm_summary", "l_text", "l_polished", "l_summary",
                   "l_span_start", "l_span_end"}
 
 
@@ -195,6 +198,7 @@ def set_lesson(lesson_id: int, **fields) -> None:
     class's course items and summary, which were made from the texts shown."""
     if "p_text" in fields:
         fields.setdefault("p_llm_summary", None)
+        fields.setdefault("p_polished", None)
     if "l_text" in fields:
         fields.setdefault("l_polished", None)
         fields.setdefault("l_summary", None)

@@ -155,10 +155,14 @@ def _prompt(course: str, segments: list[dict], task: str, fmt: str, what: str) -
 def _json(text: str) -> dict:
     text = text.strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
+    start = text.find("{")
+    if start < 0:
         raise RuntimeError("大模型没有返回 JSON")
-    return json.loads(text[start : end + 1])
+    # Read the first object and ignore anything the model wrote after it.
+    try:
+        return json.JSONDecoder().raw_decode(text, start)[0]
+    except json.JSONDecodeError:
+        return json.loads(text[start : text.rfind("}") + 1])
 
 
 # One class is often several 45-minute periods recorded separately. Their transcripts are laid

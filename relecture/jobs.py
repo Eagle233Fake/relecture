@@ -112,8 +112,9 @@ def _import_once(lesson_id: int) -> None:
 # "Organizing" a class brings it to what the user wants to see, doing only what is missing:
 # - each period shown in our own transcription is polished, then summarised from the polished
 #   text (recognition errors otherwise turn into wrong summaries and items);
-# - a period shown in the platform's transcription keeps the platform's text and summary; only
-#   when the platform has no summary do we write one, from its text as it is;
+# - a period shown in the platform's transcription is polished too (the platform's recognizer
+#   makes the same kinds of errors); its summary is the platform's, and only when the platform
+#   has none do we write one, from the polished text;
 # - then the class as a whole: course items, and an overview when it has several periods.
 # It runs on its own after a transcript arrives or the shown version is switched, unless the
 # user turned that off; then only when asked.
@@ -180,18 +181,23 @@ def _run_organize(ids: list[int], redo: bool) -> None:
         course = lessons[0]["course_name"]
         for l in lessons:
             lid = l["id"]
-            if l["source"] == "local":
-                if not l["l_polished"]:
-                    db.set_lesson(lid, ai_status="polishing")
-                    keywords = [k for s in l.get("slides") or [] for k in s.get("keywords", [])]
-                    text, _ = llm.polish(settings, course, l["l_text"], keywords)
-                    db.set_lesson(lid, l_polished=text)
-                if redo or not l["l_summary"]:
+            local = l["source"] == "local"
+            fresh = False
+            if not l["polished"]:
+                db.set_lesson(lid, ai_status="polishing")
+                keywords = [k for s in l.get("slides") or [] for k in s.get("keywords", [])]
+                text, _ = llm.polish(settings, course, l["transcript"], keywords)
+                # Course items taken from the uncorrected text are dropped, so they are taken
+                # again below, also when this run fails and is retried.
+                db.set_lesson(lid, points=None, **{"l_polished" if local else "p_polished": text})
+                fresh = True
+            if local:
+                if redo or fresh or not l["l_summary"]:
                     db.set_lesson(lid, ai_status="summarizing")
                     db.set_lesson(lid, l_summary=llm.summarize(settings, course, db.lesson(lid)["polished"]))
-            elif not l["p_summary"] and (redo or not l["p_llm_summary"]):
+            elif not l["p_summary"] and (redo or fresh or not l["p_llm_summary"]):
                 db.set_lesson(lid, ai_status="summarizing")
-                db.set_lesson(lid, p_llm_summary=llm.summarize(settings, course, l["p_text"]))
+                db.set_lesson(lid, p_llm_summary=llm.summarize(settings, course, db.lesson(lid)["polished"]))
             db.set_lesson(lid, ai_status="queued")
         lessons = [db.lesson(l["id"]) for l in lessons]
         several = len(lessons) > 1

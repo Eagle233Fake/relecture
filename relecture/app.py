@@ -159,7 +159,7 @@ def _lesson(lesson_id: int) -> dict:
     d.pop("audio_path", None)
     # The shown version is in transcript/polished/summary; the stored copies stay here.
     d["has_platform"], d["has_local"] = d["p_text"] is not None, d["l_text"] is not None
-    for k in ("p_text", "p_summary", "p_llm_summary", "l_text", "l_polished", "l_summary"):
+    for k in ("p_text", "p_summary", "p_polished", "p_llm_summary", "l_text", "l_polished", "l_summary"):
         d.pop(k, None)
     d["points"] = _shown(d["points"])
     return d

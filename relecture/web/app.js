@@ -226,7 +226,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 8; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 9; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -252,7 +252,7 @@ async function viewCourse(id) {
   // Classes with text, none of it still coming in or being organized, and not organized yet.
   const toOrganize = classes0
     .filter((ls) => ls.some((l) => l.has_text) && !ls.some((l) => RUNNING.includes(l.status) || AI_BUSY.includes(l.ai_status)))
-    .filter((ls) => ls.some((l) => l.has_text && !l.has_points))
+    .filter((ls) => ls.some((l) => l.has_text && (!l.has_points || !l.has_polished)))
     .flat();
   // The toolbar counts classes, like the table rows; course items are extracted per class.
   const nClasses = (ls) => new Set(ls.map((l) => l.cls)).size;
@@ -354,14 +354,12 @@ const confirmBox = (description, confirmText) =>
 // What switching a period to the other version will do, said before it happens.
 function switchText(l, to, auto) {
   const rest = auto ? "，这次课的课程事项和概括会重新生成。" : "。点“整理”可以重新生成这次课的课程事项和概括。";
-  if (to === "platform") {
-    return [`切换后，这一节显示平台的原文和概要${rest}`, "切换"];
-  }
-  if (!l.has_local) {
+  if (to === "local" && !l.has_local) {
     const then = auto ? "转写完会自动润色、写概要，再重新生成这次课的课程事项和概括。" : "转写完点“整理”，润色、写概要并提取课程事项。";
     return [`这一节还没有本机转写，要先转写，需要几分钟。${then}`, "开始转写"];
   }
-  const what = auto ? "这一节显示润色后的本机文字稿和概要，还没有的会先生成" : "这一节显示本机转写的文字稿";
+  const which = to === "platform" ? "线上文字稿和平台的概要" : "本机转写的文字稿和概要";
+  const what = auto ? `这一节显示润色后的${which}，还没润色的会先润色` : `这一节显示${which}`;
   return [`切换后，${what}${rest}`, "切换"];
 }
 
@@ -413,7 +411,7 @@ function versionSwitch(l) {
   return `<span class="versions"><mdui-segmented-button-group selects="single" data-use="${l.id}" value="${cur}">${btn("platform", "线上", l.platform_text)}${btn("local", "本机", true)}</mdui-segmented-button-group>${note}</span>`;
 }
 
-const versionName = (l) => (l.source === "platform" ? "线上文字稿" : `本机转写${l.polished ? "，已润色" : ""}`);
+const versionName = (l) => `${l.source === "platform" ? "线上文字稿" : "本机转写"}${l.polished ? "，已润色" : ""}`;
 
 async function viewLesson(id, jumpTo = null) {
   const [ls, s] = await Promise.all([api(`/lessons/${id}/class`), api("/settings")]);
@@ -443,7 +441,7 @@ async function viewLesson(id, jumpTo = null) {
   const file = `${l0.course_name}-${(l0.begin_time || "").slice(0, 10)}.txt`;
   const busy = ls.some((l) => AI_BUSY.includes(l.ai_status));
   const fetching = ls.some((l) => RUNNING.includes(l.status));
-  const organized = done.length && done.every((l) => l.points) && (!several || done[0].class_summary);
+  const organized = done.length && done.every((l) => l.points && l.polished) && (!several || done[0].class_summary);
   const orgLabel = busy ? "正在整理…" : organized ? "重新整理" : "整理";
   const toggle = anyPolished
     ? `<mdui-segmented-button-group selects="single" id="original" value="${original ? "1" : "0"}"><mdui-segmented-button value="0">润色后</mdui-segmented-button><mdui-segmented-button value="1">原始</mdui-segmented-button></mdui-segmented-button-group>`
