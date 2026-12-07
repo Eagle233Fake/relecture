@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     begin_time  TEXT,
     end_time    TEXT,
     has_video   INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | downloaded | model | transcribing | done | error
+    status      TEXT NOT NULL DEFAULT 'new',   -- new | queued | audio | downloaded | model | transcribing | done | error | silent
     progress    REAL,
     error       TEXT,
     audio_path  TEXT,
@@ -102,6 +102,8 @@ def _migrate(c: sqlite3.Connection) -> None:
     # Summaries saved before summary_by existed all came from the platform.
     c.execute("UPDATE lessons SET summary_by='platform' WHERE summary IS NOT NULL AND summary_by IS NULL")
     c.execute("UPDATE lessons SET ai_job='digest' WHERE ai_status IS NOT NULL AND ai_job IS NULL")
+    # Silent recordings used to be a plain error that could be fetched again.
+    c.execute("UPDATE lessons SET status='silent' WHERE status='error' AND error='这节课的录像没有声音'")
     course_cols = {r[1] for r in c.execute("PRAGMA table_info(courses)")}
     if "p_polished" not in {r[1] for r in c.execute("PRAGMA table_info(lessons)")}:
         c.execute("ALTER TABLE lessons ADD COLUMN p_polished TEXT")
@@ -277,10 +279,14 @@ def courses() -> list[dict]:
     out = [dict(r) for r in conn().execute("SELECT * FROM courses ORDER BY term DESC, name")]
     for c in out:
         groups = classes(lessons(c["id"]))
+        # A class whose recordings are all silent has nothing to get; it isn't counted.
+        groups = [g for g in groups if not all(l["status"] == "silent" for l in g if l["has_video"])
+                  or not any(l["has_video"] for l in g)]
         c["classes"] = len(groups)
         c["classes_done"] = sum(
             1 for g in groups
-            if any(l["has_video"] for l in g) and all(l["status"] == "done" for l in g if l["has_video"]))
+            if any(l["has_video"] for l in g)
+            and all(l["status"] in ("done", "silent") for l in g if l["has_video"]))
     return out
 
 

@@ -43,7 +43,7 @@ def enqueue(lesson_ids: list[int], local: bool = False) -> None:
     own transcription."""
     for lid in lesson_ids:
         lesson = db.lesson(lid)
-        if not lesson:
+        if not lesson or lesson["status"] == "silent":
             continue
         db.set_lesson(lid, status="queued", progress=None, error=None, want_local=1 if local else 0)
         if lesson["platform_text"] and not local:
@@ -345,6 +345,14 @@ def _download_loop() -> None:
 LISTEN_AT = (0.5, 0.3, 0.7, 0.1, 0.9, 0.2, 0.4, 0.6, 0.8)
 
 
+class Silent(RuntimeError):
+    """Every camera view of the recording was read and none has sound. Getting it again
+    won't change that, so the lesson is marked silent instead of failed."""
+
+
+SILENT_TEXT = "这节课的录像没有声音"
+
+
 def _pick_view(views: list[dict]) -> dict:
     """The camera view whose audio track carries the lecture. Each view has its own track and
     only one has the lecturer's mic; the others are faint room audio or silence."""
@@ -359,7 +367,7 @@ def _pick_view(views: list[dict]) -> dict:
     # Silent only if every view could be read: an unreadable one may be the one with the mic.
     if len(heard) < len(views):
         raise RuntimeError("读取录像失败，请稍后重试")
-    raise RuntimeError("这节课的录像没有声音")
+    raise Silent(SILENT_TEXT)
 
 
 def _download(lesson_id: int) -> None:
@@ -367,6 +375,8 @@ def _download(lesson_id: int) -> None:
         _retrying(_fetch, lesson_id)
     except ecnu.NotLoggedIn:
         db.set_lesson(lesson_id, status="login", progress=None)
+    except Silent:
+        db.set_lesson(lesson_id, status="silent", progress=None, error=SILENT_TEXT)
     except httpx.TransportError as e:
         log.warning("%s: network error after retries: %r", lesson_id, e)
         db.set_lesson(lesson_id, status="error", error=NETWORK_ERROR)

@@ -156,6 +156,7 @@ function aiNote(l) {
 
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
+  if (l.status === "silent") return `<span class="sub">录像没有声音</span>`;
   if (l.status === "done") return `<span class="state-done">${doneLabel(l)}</span>${aiNote(l)}`;
   if (RUNNING.includes(l.status)) {
     if (l.status === "login") return `<span class="state-run">等待登录</span>`;
@@ -211,7 +212,7 @@ let refreshed = new Set(); // courses whose platform transcripts were re-checked
 const canGet = (l) => l.has_video && !l.has_text && ["new", "error"].includes(l.status);
 
 function actions(ls) {
-  if (!ls.some((l) => l.has_video)) return "";
+  if (!ls.some((l) => l.has_video && l.status !== "silent")) return "";
   const shown = ls.find((l) => l.has_text);
   const view = shown ? `<mdui-button variant="tonal" href="#/lesson/${shown.id}">查看</mdui-button>` : "";
   const get = ls.filter(canGet);
