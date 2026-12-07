@@ -237,7 +237,9 @@ def _windows(segments: list[dict]) -> list[list[dict]]:
         b = a + WINDOW
         if end - b < 5 * 60:  # don't leave a few minutes on their own
             b = end + 1
-        out.append([seg for seg in segments if a - OVERLAP <= seg["start"] < b])
+        window = [seg for seg in segments if a - OVERLAP <= seg["start"] < b]
+        if window:  # a stretch with nothing said, such as a period that transcribed empty
+            out.append(window)
         a = b
     return out
 
