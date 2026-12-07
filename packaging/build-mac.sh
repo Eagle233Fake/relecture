@@ -8,6 +8,7 @@ uv run pyinstaller --noconfirm --clean --windowed \
   --name Relecture \
   --osx-bundle-identifier io.github.eagle233fake.relecture \
   --target-architecture arm64 \
+  --icon packaging/icon/Relecture.icns \
   --add-data relecture/web:relecture/web \
   --collect-submodules webview \
   --collect-submodules uvicorn \
