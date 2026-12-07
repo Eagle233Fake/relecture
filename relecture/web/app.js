@@ -109,7 +109,7 @@ function renderCourses(activeId) {
     .map(
       (c) => `<mdui-list-item rounded href="#/course/${c.id}" ${c.id === activeId ? "active" : ""}
         headline="${esc(c.name)}" description="${esc(c.teachers)}">
-        <span slot="end-icon" class="count" title="已转写 / 总节数">${c.transcribed || 0}/${c.lessons}</span></mdui-list-item>`
+        <span slot="end-icon" class="count" title="已获取的课 / 全部课">${c.classes_done}/${c.classes}</span></mdui-list-item>`
     )
     .join("");
 }

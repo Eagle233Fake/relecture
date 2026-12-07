@@ -273,13 +273,15 @@ def course_items(course_id: int) -> tuple[list[list[dict]], int, str]:
 
 
 def courses() -> list[dict]:
-    rows = conn().execute(
-        """SELECT c.*, COUNT(l.id) AS lessons,
-                  SUM(l.status='done') AS transcribed
-           FROM courses c LEFT JOIN lessons l ON l.course_id=c.id
-           GROUP BY c.id ORDER BY c.term DESC, c.name"""
-    ).fetchall()
-    return [dict(r) for r in rows]
+    """Courses with how many classes they have and in how many every recorded period has text."""
+    out = [dict(r) for r in conn().execute("SELECT * FROM courses ORDER BY term DESC, name")]
+    for c in out:
+        groups = classes(lessons(c["id"]))
+        c["classes"] = len(groups)
+        c["classes_done"] = sum(
+            1 for g in groups
+            if any(l["has_video"] for l in g) and all(l["status"] == "done" for l in g if l["has_video"]))
+    return out
 
 
 def lessons(course_id: int) -> list[dict]:
