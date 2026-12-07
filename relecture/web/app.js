@@ -5,7 +5,8 @@ async function api(path, opts = {}) {
   const r = await fetch("/api" + path, {
     ...opts,
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
+    // Plain objects go as JSON; strings and file bytes as they are.
+    body: opts.body && Object.getPrototypeOf(opts.body) === Object.prototype ? JSON.stringify(opts.body) : opts.body,
   });
   if (!r.ok) {
     let msg = r.statusText;
@@ -621,7 +622,12 @@ async function viewSettings() {
     </form>
     <section class="settings danger">
       <h2>数据</h2>
-      <mdui-button variant="outlined" id="clear">清除所有数据</mdui-button>
+      <div class="toolbar">
+        <mdui-button variant="outlined" href="/api/export" download="Relecture-${new Date().toISOString().slice(0, 10)}.relecture">导出到文件</mdui-button>
+        <mdui-button variant="outlined" id="import">从文件导入</mdui-button>
+        <input type="file" id="import-file" accept=".relecture" hidden>
+        <mdui-button variant="outlined" id="clear">清除所有数据</mdui-button>
+      </div>
     </section>`;
 
   const f = $("#f");
@@ -669,6 +675,26 @@ async function viewSettings() {
     viewSettings();
   };
   $("#save").onclick = () => f.requestSubmit();
+  $("#import").onclick = () => $("#import-file").click();
+  $("#import-file").onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const ok = await confirmBox(
+      "用文件里的课程、文字稿和整理结果替换这台 Mac 上现有的，设置也一并换成文件里的。文件里没有 API Key 和学校登录，导入后要重新填 Key、重新登录。",
+      "导入"
+    );
+    if (!ok) return;
+    $("#import").loading = true;
+    try {
+      await api("/import", { method: "POST", body: await file.arrayBuffer(), headers: { "Content-Type": "application/octet-stream" } });
+    } catch (err) {
+      $("#import").loading = false;
+      return toast(err.message);
+    }
+    location.hash = "";
+    location.reload();
+  };
   $("#clear").onclick = async () => {
     const ok = await confirmBox("删除所有课程、文字稿、整理结果和下载的录音，并退出登录。设置、Key 和语音模型保留。删除后无法恢复。", "清除");
     if (!ok) return;

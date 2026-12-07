@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, ecnu, jobs, llm, slides
+from . import config, db, ecnu, jobs, llm, slides, transfer
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -79,6 +80,27 @@ async def clear():
         raise HTTPException(409, "还有课在获取或整理，等它们结束再清除")
     await asyncio.to_thread(jobs.clear_all)
     return {"ok": True}
+
+
+@app.get("/api/export")
+async def export_data():
+    data = await asyncio.to_thread(transfer.export)
+    name = f"Relecture-{time.strftime('%Y-%m-%d')}.relecture"
+    return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/import")
+async def import_data(request: Request):
+    if (_login_task and not _login_task.done()) or jobs.busy():
+        raise HTTPException(409, "还有课在获取或整理，等它们结束再导入")
+    body = await request.body()
+    try:
+        pending = await asyncio.to_thread(transfer.import_, body)
+    except transfer.BadFile as e:
+        raise HTTPException(400, str(e))
+    if jobs.llm_ready():
+        jobs.organize(pending)
+    return {"ok": True, "courses": len(db.courses())}
 
 
 # ---------- courses ----------
