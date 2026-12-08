@@ -68,6 +68,35 @@ struct Overview: Decodable {
     let stale: Bool
     let missing: Int
     let ready: Bool
+
+    enum CodingKeys: String, CodingKey { case overview, status, error, stale, missing, ready }
+
+    /// Any key of the stored overview, which also carries bookkeeping such as `classes` (a count).
+    struct Key: CodingKey {
+        let stringValue: String
+        init(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = c.opt(.status)
+        error = c.opt(.error)
+        stale = c.opt(.stale) ?? false
+        missing = c.opt(.missing) ?? 0
+        ready = c.opt(.ready) ?? false
+        // Only the sections the card shows are read.
+        if let o = try? c.nestedContainer(keyedBy: Key.self, forKey: .overview) {
+            var sections: [String: [OverviewItem]] = [:]
+            for (key, _) in OverviewCard.sections {
+                sections[key] = o.opt(Key(stringValue: key)) ?? []
+            }
+            overview = sections
+        } else {
+            overview = nil
+        }
+    }
 }
 
 // MARK: - Formatting (same wording as the web interface)
