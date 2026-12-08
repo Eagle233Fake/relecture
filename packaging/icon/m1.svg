@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Material Design 1 (2014) product icon, 48dp on 1024px, so 1dp is about 21px.
+       Layers: material background, foreground, one long shadow, tinted/shaded edges, 45-degree finish. -->
+  <defs>
+    <clipPath id="base"><circle cx="512" cy="512" r="440"/></clipPath>
+    <!-- the long shadow fades from translucent black to transparent along 45 degrees -->
+    <linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="560" y1="560" x2="960" y2="960">
+      <stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="longmask"><rect width="1024" height="1024" fill="url(#fade)"/></mask>
+    <linearGradient id="finish" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="z" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#000" flood-opacity=".24"/>
+    </filter>
+  </defs>
+
+  <!-- background -->
+  <circle cx="512" cy="512" r="440" fill="#FFC107" filter="url(#z)"/>
+
+  <!-- one long shadow for the paper and the button together: drawn opaque in a group, then faded,
+       so where the two overlap it is not any darker -->
+  <g clip-path="url(#base)" mask="url(#longmask)">
+    <path d="M300 250 L724 250 L1400 926 L1400 1500 L976 1500 L300 824 Z" fill="#000"/>
+    <path d="M778 576 L1400 1198 L1198 1400 L576 778 Z" fill="#000"/>
+  </g>
+
+  <!-- paper -->
+  <rect x="300" y="250" width="424" height="574" fill="#FAFAFA"/>
+  <rect x="300" y="250" width="424" height="21" fill="#fff"/>
+  <rect x="300" y="803" width="424" height="21" fill="#000" opacity=".2"/>
+  <g fill="#3F51B5">
+    <rect x="360" y="340" width="304" height="40"/>
+    <rect x="360" y="424" width="236" height="40" opacity=".7"/>
+    <rect x="360" y="508" width="270" height="40" opacity=".7"/>
+    <rect x="360" y="592" width="150" height="40" opacity=".7"/>
+  </g>
+
+  <!-- play button: top edge tinted, bottom edge shaded -->
+  <circle cx="677" cy="677" r="143" fill="#F44336"/>
+  <path d="M534 677 a143 143 0 0 1 286 0 a143 143 0 0 0 -286 0 Z" fill="none"/>
+  <path d="M677 534 a143 143 0 0 1 143 143 a143 122 0 0 0 -286 0 a143 143 0 0 1 143 -143 Z" fill="#fff" opacity=".2"/>
+  <path d="M677 820 a143 143 0 0 1 -143 -143 a143 122 0 0 0 286 0 a143 143 0 0 1 -143 143 Z" fill="#000" opacity=".2"/>
+  <path d="M630 605 L758 677 L630 749 Z" fill="#fff"/>
+
+  <!-- tinted top edge and shaded bottom edge of the background, then the finish over everything -->
+  <path d="M72 512 a440 440 0 0 1 880 0 a440 419 0 0 0 -880 0 Z" fill="#fff" opacity=".2"/>
+  <path d="M72 512 a440 440 0 0 0 880 0 a440 419 0 0 1 -880 0 Z" fill="#000" opacity=".2"/>
+  <circle cx="512" cy="512" r="440" fill="url(#finish)"/>
+</svg>

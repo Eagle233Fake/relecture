@@ -169,3 +169,17 @@ form.settings mdui-radio-group { display: flex; gap: 16px; margin-bottom: 12px; 
 .gallery mdui-card { display: block; overflow: hidden; }
 .gallery img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #fff; }
 .gallery time { display: block; padding: 8px 12px; color: var(--c-variant); font-size: 12px; }
+
+/* ---------- icon picker in settings ---------- */
+
+.icons { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.icon-pick {
+  display: grid; justify-items: center; gap: 4px; padding: 12px 4px 8px; cursor: pointer;
+  background: none; border: 2px solid transparent; border-radius: 16px; font: inherit; color: inherit;
+}
+.icon-pick img { width: 72px; height: 72px; }
+.icon-pick span { font-size: 12px; color: var(--c-variant); }
+.icon-pick:hover { background: rgb(var(--mdui-color-on-surface) / .08); }
+.icon-pick:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+.icon-pick[aria-pressed="true"] { border-color: var(--c-primary); background: rgb(var(--mdui-color-primary-container) / .5); }
+.icon-pick[aria-pressed="true"] span { color: rgb(var(--mdui-color-on-surface)); font-weight: 500; }

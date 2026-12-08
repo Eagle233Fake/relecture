@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sheet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF1B8"/><stop offset="1" stop-color="#FFC94D"/></linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F2B233"/><stop offset="1" stop-color="#D98A12"/></linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="220" y1="0" x2="700" y2="0"><stop offset="0" stop-color="#3A62C9"/><stop offset="1" stop-color="#2741A0"/></linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8A5C"/><stop offset="1" stop-color="#D9361F"/></linearGradient>
+    <radialGradient id="shine" cx=".3" cy=".2" r=".9"><stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity=".18"/><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000" flood-opacity=".12"/></filter>
+  </defs>
+  <g filter="url(#sh)">
+    <rect x="120" y="190" width="784" height="560" rx="64" fill="url(#edge)"/>
+    <rect x="120" y="190" width="784" height="540" rx="64" fill="url(#sheet)"/>
+    <rect x="120" y="190" width="784" height="540" rx="64" fill="url(#shine)"/>
+  </g>
+  <g stroke="url(#ink)" stroke-width="40" stroke-linecap="round">
+    <line x1="220" y1="320" x2="700" y2="320"/><line x1="220" y1="420" x2="580" y2="420"/><line x1="220" y1="520" x2="480" y2="520"/>
+  </g>
+  <g filter="url(#sh)">
+    <circle cx="730" cy="700" r="170" fill="url(#badge)"/>
+    <circle cx="730" cy="700" r="170" fill="url(#shine)"/>
+    <path d="M690 620 Q690 596 712 609 L808 676 Q828 700 808 724 L712 791 Q690 804 690 780 Z" fill="#fff"/>
+  </g>
+</svg>

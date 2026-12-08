@@ -548,6 +548,7 @@ const fmtDay = (l) => {
 
 const KIND_ORDER = ["作业", "考试", "考勤", "互动", "通知"];
 const KINDS = [["考勤", "考勤点名"], ["互动", "课堂互动"], ["作业", "作业要求"], ["考试", "考试"], ["通知", "课程通知"]];
+const ICON_STYLES = [["macos", "macOS"], ["fluent", "Windows"], ["m1", "Material 1"], ["m2", "Material 2"], ["m3", "Material 3"]];
 
 function pointsBlock(points) {
   if (!points.length) return `<p class="sub">这次课没有提到考勤、作业、考试等事项。</p>`;
@@ -619,6 +620,12 @@ async function viewSettings() {
       </section>
       <mdui-button type="submit" id="save">保存</mdui-button>
     </form>
+    <section class="settings">
+      <h2>图标</h2>
+      <div class="icons" id="icons">${ICON_STYLES.map(([k, label]) => `
+        <button type="button" class="icon-pick" data-icon="${k}" aria-pressed="${(s.ui?.icon || "macos") === k}">
+          <img src="/static/icons/${k}.png" alt=""><span>${label}</span></button>`).join("")}</div>
+    </section>
     <section class="settings danger">
       <h2>数据</h2>
       <div class="toolbar">
@@ -674,6 +681,12 @@ async function viewSettings() {
     viewSettings();
   };
   $("#save").onclick = () => f.requestSubmit();
+  $("#icons").onclick = async (e) => {
+    const pick = e.target.closest("[data-icon]");
+    if (!pick) return;
+    $("#icons").querySelectorAll("[data-icon]").forEach((b) => b.setAttribute("aria-pressed", b === pick));
+    await api("/settings", { method: "PUT", body: { ui: { icon: pick.dataset.icon } } });
+  };
   $("#import").onclick = () => $("#import-file").click();
   $("#import-file").onchange = async (e) => {
     const file = e.target.files[0];

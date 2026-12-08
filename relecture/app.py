@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, ecnu, jobs, llm, slides, transfer
+from . import config, db, dock, ecnu, jobs, llm, slides, transfer
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -315,7 +315,10 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(patch: dict):
-    return config.public_view(config.save(patch))
+    saved = config.save(patch)
+    if "icon" in (patch.get("ui") or {}):
+        dock.apply(saved["ui"]["icon"])
+    return config.public_view(saved)
 
 
 @app.post("/api/settings/test-llm")

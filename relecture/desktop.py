@@ -10,6 +10,7 @@ import time
 import uvicorn
 import webview
 
+from . import config, dock
 from .config import DATA_DIR
 
 PREFERRED_PORT = 8321
@@ -62,5 +63,6 @@ def run() -> None:
     webview.create_window("Relecture", f"http://127.0.0.1:{port}/", width=1280, height=840,
                           min_size=(820, 560))
     # Not private: the school login's cookies persist, so the user rarely signs in again.
-    webview.start(private_mode=False)
+    dock.enable()
+    webview.start(lambda: dock.apply(config.load()["ui"]["icon"]), private_mode=False)
     server.should_exit = True
