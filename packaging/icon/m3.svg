@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <rect x="100" y="100" width="824" height="824" rx="260" fill="#FFE08B"/>
+  <g transform="translate(-32 -40)">
   <rect x="232" y="268" width="472" height="400" rx="72" fill="#FFF8EC"/>
   <g fill="#3B2F00"><rect x="300" y="350" width="300" height="48" rx="24"/><rect x="300" y="440" width="220" height="48" rx="24"/><rect x="300" y="530" width="140" height="48" rx="24"/></g>
   <circle cx="680" cy="660" r="176" fill="#FFE08B"/>
   <circle cx="680" cy="660" r="140" fill="#B3261E"/>
   <path d="M642 600 Q642 578 662 590 L744 640 Q762 660 744 680 L662 730 Q642 742 642 720 Z" fill="#FFF8EC"/>
+  </g>
 </svg>

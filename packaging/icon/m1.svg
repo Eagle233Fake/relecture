@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Material Design 1 (2014) product icon, 48dp on 1024px, so 1dp is about 21px.
+  <!-- Material Design 1 (2014) product icon, 192dp grid on 1024px, so 1dp is about 5px.
        Layers: material background, foreground, one long shadow, tinted/shaded edges, 45-degree finish. -->
   <defs>
     <clipPath id="base"><circle cx="512" cy="512" r="440"/></clipPath>
@@ -28,8 +28,8 @@
 
   <!-- paper -->
   <rect x="300" y="250" width="424" height="574" fill="#FAFAFA"/>
-  <rect x="300" y="250" width="424" height="21" fill="#fff"/>
-  <rect x="300" y="803" width="424" height="21" fill="#000" opacity=".2"/>
+  <rect x="300" y="250" width="424" height="6" fill="#fff"/>
+  <rect x="300" y="818" width="424" height="6" fill="#000" opacity=".2"/>
   <g fill="#3F51B5">
     <rect x="360" y="340" width="304" height="40"/>
     <rect x="360" y="424" width="236" height="40" opacity=".7"/>
@@ -40,12 +40,12 @@
   <!-- play button: top edge tinted, bottom edge shaded -->
   <circle cx="677" cy="677" r="143" fill="#F44336"/>
   <path d="M534 677 a143 143 0 0 1 286 0 a143 143 0 0 0 -286 0 Z" fill="none"/>
-  <path d="M677 534 a143 143 0 0 1 143 143 a143 122 0 0 0 -286 0 a143 143 0 0 1 143 -143 Z" fill="#fff" opacity=".2"/>
-  <path d="M677 820 a143 143 0 0 1 -143 -143 a143 122 0 0 0 286 0 a143 143 0 0 1 -143 143 Z" fill="#000" opacity=".2"/>
+  <path d="M677 534 a143 143 0 0 1 143 143 a143 137 0 0 0 -286 0 a143 143 0 0 1 143 -143 Z" fill="#fff" opacity=".2"/>
+  <path d="M677 820 a143 143 0 0 1 -143 -143 a143 137 0 0 0 286 0 a143 143 0 0 1 -143 143 Z" fill="#000" opacity=".2"/>
   <path d="M630 605 L758 677 L630 749 Z" fill="#fff"/>
 
   <!-- tinted top edge and shaded bottom edge of the background, then the finish over everything -->
-  <path d="M72 512 a440 440 0 0 1 880 0 a440 419 0 0 0 -880 0 Z" fill="#fff" opacity=".2"/>
-  <path d="M72 512 a440 440 0 0 0 880 0 a440 419 0 0 1 -880 0 Z" fill="#000" opacity=".2"/>
+  <path d="M72 512 a440 440 0 0 1 880 0 a440 434 0 0 0 -880 0 Z" fill="#fff" opacity=".2"/>
+  <path d="M72 512 a440 440 0 0 0 880 0 a440 434 0 0 1 -880 0 Z" fill="#000" opacity=".2"/>
   <circle cx="512" cy="512" r="440" fill="url(#finish)"/>
 </svg>
