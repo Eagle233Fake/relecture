@@ -25,15 +25,46 @@ struct ContentView: View {
                 }
             }
         } detail: {
-            if let id = selection, store.courses.contains(where: { $0.id == id }) {
-                CourseView(courseID: id).id(id)
-            } else {
-                ContentUnavailableView("选择一门课", systemImage: "sidebar.left")
+            NavigationStack(path: $store.path) {
+                if let id = selection, store.courses.contains(where: { $0.id == id }) {
+                    CourseView(courseID: id).id(id)
+                        .navigationDestination(for: Route.self) { route in
+                            switch route {
+                            case .lesson(let id, let t): LessonView(lessonID: id, jumpTo: t)
+                            case .slides(let id): SlidesView(lessonID: id)
+                            case .points(let id): PointsView(courseID: id)
+                            }
+                        }
+                } else {
+                    ContentUnavailableView("选择一门课", systemImage: "sidebar.left")
+                }
+            }
+        }
+        .onChange(of: selection) { store.path = [] }
+        .onChange(of: store.courses) {
+            if selection == nil || !store.courses.contains(where: { $0.id == selection }) {
+                selection = store.courses.first?.id
             }
         }
         .toolbar {
             ToolbarItem {
                 SessionButton()
+            }
+            ToolbarItem {
+                Button {
+                    store.showIntro = true
+                } label: {
+                    Label("怎么用", systemImage: "questionmark.circle")
+                }
+                .help("怎么用")
+            }
+            ToolbarItem {
+                Button {
+                    store.showSettings = true
+                } label: {
+                    Label("设置", systemImage: "gearshape")
+                }
+                .help("设置")
             }
             ToolbarItem {
                 Button {
@@ -48,7 +79,13 @@ struct ContentView: View {
             await store.loadSession()
             await store.loadCourses()
             if selection == nil { selection = store.courses.first?.id }
+            let seen = (try? await store.object("settings"))?["ui"] as? [String: Any]
+            if let seen, seen["seen_intro"] as? Int != IntroView.version { store.showIntro = true }
         }
+        .sheet(isPresented: $store.showSettings) { SettingsView().environment(store) }
+        .sheet(isPresented: $store.showIntro, onDismiss: {
+            Task { _ = try? await store.call("settings", method: "PUT", body: ["ui": ["seen_intro": IntroView.version]]) }
+        }) { IntroView() }
         .alert("出错了", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("好") {}
         } message: {

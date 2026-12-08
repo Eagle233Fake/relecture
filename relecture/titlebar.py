@@ -27,13 +27,18 @@ def _place_buttons(window) -> None:
         return
     container = buttons[0].superview().superview()  # the title bar's container view
     button = buttons[0].frame()
-    # Buttons keep a fixed distance from the container's bottom, so the container's height
-    # sets how far they are from the window's top.
-    above_bottom = button.origin.y + buttons[0].superview().frame().origin.y
-    top = (BAR_HEIGHT - button.size.height) / 2
+    # Buttons keep a fixed distance from the container's bottom. The container is cut down
+    # to a box just around them, inside the room the page leaves free: the rest of the page's
+    # bar then has no title bar over it to catch clicks or draw on it.
+    margin = button.origin.y + buttons[0].superview().frame().origin.y
+    height = button.size.height + 2 * margin
+    button_top = (BAR_HEIGHT - button.size.height) / 2
+    box_top = button_top - margin
     frame = container.frame()
-    frame.size.height = top + button.size.height + above_bottom
-    frame.origin.y = window.frame().size.height - frame.size.height
+    frame.origin.x = 0
+    frame.size.width = BUTTONS_X * 2 + 2 * BUTTON_GAP + button.size.width
+    frame.size.height = height
+    frame.origin.y = window.frame().size.height - box_top - height
     container.setFrame_(frame)
     for i, b in enumerate(buttons):
         origin = b.frame().origin

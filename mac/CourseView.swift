@@ -1,5 +1,5 @@
 // One course: its actions, the course overview, and every class with what state its text is in.
-// Mirrors viewCourse() in relecture/web/app.js; pages not yet native open in the web interface.
+// Mirrors viewCourse() in relecture/web/app.js.
 
 import SwiftUI
 
@@ -12,7 +12,14 @@ struct Flag: Decodable {
     }
 }
 
-struct Lesson: Decodable, Identifiable {
+/// When a period was held: enough to write "第 3 周，9月16日 08:00–09:35".
+protocol ClassTime {
+    var week: Int? { get }
+    var begin_time: String? { get }
+    var end_time: String? { get }
+}
+
+struct Lesson: Decodable, Identifiable, ClassTime {
     let id: Int
     let week: Int?
     let begin_time: String?
@@ -65,12 +72,12 @@ struct Overview: Decodable {
 
 // MARK: - Formatting (same wording as the web interface)
 
-private func monthDay(_ t: String?) -> String {
+func monthDay(_ t: String?) -> String {
     guard let t, t.count >= 10, let m = Int(t.dropFirst(5).prefix(2)), let d = Int(t.dropFirst(8).prefix(2)) else { return "" }
     return "\(m)月\(d)日"
 }
 
-private func clock(_ t: String?) -> String {
+func clock(_ t: String?) -> String {
     guard let t, t.count >= 16 else { return "" }
     return String(t.dropFirst(11).prefix(5))
 }
@@ -87,7 +94,7 @@ private func fmtLeft(_ sec: Double) -> String {
     return "约 \(m / 60) 小时" + (m % 60 > 0 ? " \(m % 60) 分钟" : "")
 }
 
-private func fmtWhen(_ ls: [Lesson]) -> String {
+func fmtWhen(_ ls: [some ClassTime]) -> String {
     let first = ls[0]
     let end = ls.count > 1 ? "–\(clock(ls[ls.count - 1].end_time))" : ""
     let date = first.begin_time.map { _ in "\(monthDay(first.begin_time)) \(clock(first.begin_time))\(end)" } ?? ""
@@ -226,7 +233,7 @@ struct CourseView: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(org.isEmpty)
-                Button("课程事项汇总") { Glass.send("web:/course/\(courseID)/points") }
+                Button("课程事项汇总") { store.path.append(.points(courseID)) }
                     .buttonStyle(.glass)
                     .disabled(!page.lessons.contains { $0.has_points.on })
                 Button(ov?.overview != nil ? "重新生成课程概况" : "生成课程概况") {
@@ -266,7 +273,8 @@ struct CourseView: View {
         VStack(spacing: 0) {
             ForEach(Array(page.classes.enumerated()), id: \.element[0].id) { i, ls in
                 if i > 0 { Divider().padding(.leading, 56) }
-                ClassRow(number: i + 1, lessons: ls, get: { ids in act { try await transcribe(ids) } })
+                ClassRow(number: i + 1, lessons: ls, open: { store.path.append(.lesson($0)) },
+                         get: { ids in act { try await transcribe(ids) } })
             }
         }
         .padding(.vertical, 6)
@@ -347,6 +355,7 @@ struct Notice<Actions: View>: View {
 struct ClassRow: View {
     let number: Int
     let lessons: [Lesson]
+    let open: (Int) -> Void
     let get: ([Int]) -> Void
 
     private var states: [PeriodState] { lessons.map(PeriodState.init) }
@@ -389,7 +398,7 @@ struct ClassRow: View {
             let toGet = lessons.filter(\.canGet)
             HStack(spacing: 8) {
                 if let shown {
-                    Button("查看") { Glass.send("web:/lesson/\(shown.id)") }
+                    Button("查看") { open(shown.id) }
                         .buttonStyle(.glass)
                 }
                 if !toGet.isEmpty && shown == nil {
@@ -430,6 +439,7 @@ struct StateLine: View {
 
 struct OverviewCard: View {
     let ov: Overview
+    @Environment(Store.self) private var store
     @State private var open = true
 
     static let sections = [("grading", "成绩构成"), ("regular", "平时分"), ("exam", "考试"), ("attendance", "考勤"),
@@ -477,7 +487,7 @@ struct OverviewCard: View {
                         HStack(spacing: 10) {
                             ForEach(item.refs, id: \.self) { r in
                                 Button("\(monthDay(r.begin_time)) \(fmtTs(r.start))") {
-                                    Glass.send("web:/lesson/\(r.lesson)?t=\(Int(r.start))")
+                                    store.path.append(.lesson(r.lesson, t: r.start))
                                 }
                                 .buttonStyle(.link)
                                 .font(.caption.monospacedDigit())

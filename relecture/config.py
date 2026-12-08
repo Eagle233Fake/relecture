@@ -46,7 +46,9 @@ SECRET_FIELDS = {("llm", "api_key"), ("asr", "api_key")}
 _lock = threading.Lock()
 
 
-KEYCHAIN_SERVICE = "Relecture"
+# A run with its own data directory (RELECTURE_DATA, e.g. testing from source) keeps its keys
+# apart: reading the installed app's item from another program makes macOS ask the user.
+KEYCHAIN_SERVICE = f"Relecture ({DATA_DIR})" if os.environ.get("RELECTURE_DATA") else "Relecture"
 _secrets: dict[str, str] = {}  # read from the Keychain once per run
 
 
