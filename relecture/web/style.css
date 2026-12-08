@@ -34,6 +34,8 @@ h3 { font: 500 14px/20px var(--sans); color: var(--c-variant); margin: 16px 0 4p
 mdui-button-icon svg { width: 24px; height: 24px; fill: currentColor; }
 mdui-top-app-bar { gap: 4px; }
 mdui-top-app-bar-title { flex: 1; }
+/* Room for the window's close/minimize/zoom buttons, which sit in the bar. */
+.mac-window mdui-top-app-bar { padding-left: 84px; }
 #queue, #session { color: var(--c-variant); font-size: 14px; white-space: nowrap; }
 #queue { margin-right: 12px; }
 #session { display: inline-flex; align-items: center; gap: 4px; }

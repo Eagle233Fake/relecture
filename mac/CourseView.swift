@@ -407,8 +407,7 @@ struct StateLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            (Text(state.text).foregroundStyle(color)
-                + Text(state.note).foregroundStyle(state.noteIsError ? Color.red : Color.secondary))
+            Text("\(Text(state.text).foregroundStyle(color))\(Text(state.note).foregroundStyle(state.noteIsError ? Color.red : Color.secondary))")
                 .font(.callout)
             if let p = state.progress {
                 if state.indeterminate { ProgressView().progressViewStyle(.linear).frame(maxWidth: 220) }

@@ -10,7 +10,7 @@ import time
 import uvicorn
 import webview
 
-from . import config, dock, native
+from . import config, dock, native, titlebar
 from .config import DATA_DIR
 
 PREFERRED_PORT = 8321
@@ -60,14 +60,19 @@ def run() -> None:
         time.sleep(0.05)
 
     webview.settings["ALLOW_DOWNLOADS"] = True  # "下载文字稿" saves a .txt file
+    # The page's top bar stands in for the title bar (see titlebar.py): dragging its empty
+    # parts moves the window; its buttons and links work as usual.
+    webview.settings["DRAG_REGION_SELECTOR"] = "mdui-top-app-bar, mdui-top-app-bar-title"
+    webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
     glass = config.load()["ui"].get("shell") == "glass" and native.available()
-    window = webview.create_window("Relecture", f"http://127.0.0.1:{port}/", width=1280, height=840,
+    window = webview.create_window("Relecture", f"http://127.0.0.1:{port}/?mac", width=1280, height=840,
                                    min_size=(820, 560), hidden=glass)
     # Not private: the school login's cookies persist, so the user rarely signs in again.
     dock.enable()
 
     def started() -> None:
         dock.apply(config.load()["ui"]["icon"])
+        titlebar.blend(window)
         native.start(window, port)
 
     webview.start(started, private_mode=False)

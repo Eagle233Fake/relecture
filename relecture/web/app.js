@@ -1,3 +1,6 @@
+// In the desktop app the page's top bar is the window's title bar (relecture/titlebar.py).
+if (new URLSearchParams(location.search).has("mac")) document.documentElement.classList.add("mac-window");
+
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
