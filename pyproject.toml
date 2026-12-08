@@ -1,6 +1,6 @@
 [project]
 name = "relecture"
-version = "0.11.8"
+version = "0.12.0"
 description = "Pull lecture recordings, transcribe them locally, and review."
 readme = "README.md"
 license = "MIT"

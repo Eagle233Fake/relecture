@@ -38,7 +38,7 @@ DEFAULTS: dict = {
     },
     # seen_intro: version of the course-page explainer last shown; original: show the
     # recognizer's transcript instead of the polished one; icon: the Dock icon's style (dock.STYLES)
-    "ui": {"seen_intro": 0, "original": False, "icon": "macos"},
+    "ui": {"seen_intro": 0, "original": False, "icon": "macos", "shell": "web"},
 }
 
 SECRET_FIELDS = {("llm", "api_key"), ("asr", "api_key")}

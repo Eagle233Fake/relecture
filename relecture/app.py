@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, dock, ecnu, jobs, llm, slides, transfer
+from . import config, db, dock, ecnu, jobs, llm, native, slides, transfer
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -310,7 +310,7 @@ def refresh_course(course_id: int):
 
 @app.get("/api/settings")
 def get_settings():
-    return config.public_view(config.load())
+    return {**config.public_view(config.load()), "glass_available": native.offered()}
 
 
 @app.put("/api/settings")
@@ -318,6 +318,8 @@ def put_settings(patch: dict):
     saved = config.save(patch)
     if "icon" in (patch.get("ui") or {}):
         dock.apply(saved["ui"]["icon"])
+    if "shell" in (patch.get("ui") or {}):
+        native.apply(saved["ui"]["shell"])
     return config.public_view(saved)
 
 

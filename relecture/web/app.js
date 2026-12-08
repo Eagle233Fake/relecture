@@ -626,6 +626,13 @@ async function viewSettings() {
         <button type="button" class="icon-pick" data-icon="${k}" aria-pressed="${(s.ui?.icon || "macos") === k}">
           <img src="/static/icons/${k}.png" alt=""><span>${label}</span></button>`).join("")}</div>
     </section>
+    ${s.glass_available ? `<section class="settings">
+      <h2>界面</h2>
+      <mdui-segmented-button-group selects="single" value="${s.ui?.shell || "web"}" id="shell">
+        <mdui-segmented-button value="web">Material</mdui-segmented-button>
+        <mdui-segmented-button value="glass">Liquid Glass</mdui-segmented-button>
+      </mdui-segmented-button-group>
+    </section>` : ""}
     <section class="settings danger">
       <h2>数据</h2>
       <div class="toolbar">
@@ -687,6 +694,12 @@ async function viewSettings() {
     $("#icons").querySelectorAll("[data-icon]").forEach((b) => b.setAttribute("aria-pressed", b === pick));
     await api("/settings", { method: "PUT", body: { ui: { icon: pick.dataset.icon } } });
   };
+  if ($("#shell")) {
+    $("#shell").addEventListener("change", async (e) => {
+      if (!e.target.value) return (e.target.value = "web");
+      await api("/settings", { method: "PUT", body: { ui: { shell: e.target.value } } });
+    });
+  }
   $("#import").onclick = () => $("#import-file").click();
   $("#import-file").onchange = async (e) => {
     const file = e.target.files[0];

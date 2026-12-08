@@ -4,12 +4,15 @@ set -e
 cd "$(dirname "$0")/.."
 VERSION=$(uv run python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
 
+./packaging/build-glass.sh
+
 uv run pyinstaller --noconfirm --clean --windowed \
   --name Relecture \
   --osx-bundle-identifier io.github.eagle233fake.relecture \
   --target-architecture arm64 \
   --icon packaging/icon/Relecture.icns \
   --add-data relecture/web:relecture/web \
+  --add-binary relecture/native/libRelectureGlass.dylib:relecture/native \
   --collect-submodules webview \
   --collect-submodules uvicorn \
   --hidden-import keyring.backends.macOS \
