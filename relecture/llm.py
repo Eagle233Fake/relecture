@@ -576,6 +576,8 @@ def polish(settings: dict, course: str, segments: list[dict], keywords: list[str
 # row of the model table on its developer docs, which need no login; the status page does.
 
 ECNU_DOCS = "https://developer.ecnu.edu.cn/vitepress/llm/model.html"
+# Compared on real classes (2026-12-11): it finds more course items and costs about a quarter.
+ECNU_RECOMMENDED = "ecnu-plus"
 _ecnu_cache: tuple[float, list[dict]] = (0.0, [])
 
 
@@ -597,6 +599,6 @@ def ecnu_models() -> list[dict]:
             for r in re.findall(r"<tr>(.*?)</tr>", table, re.S)]
     names = next((r[1:] for r in rows if r and r[0] == "模型"), [])
     bases = next((r[1:] for r in rows if r and r[0] == "底层模型"), [])
-    out = [{"id": n, "base": b} for n, b in zip(names, bases) if n]
+    out = [{"id": n, "base": b, "recommended": n == ECNU_RECOMMENDED} for n, b in zip(names, bases) if n]
     _ecnu_cache = (time.time(), out)
     return out

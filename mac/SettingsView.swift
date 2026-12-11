@@ -69,7 +69,7 @@ struct SettingsView: View {
                         Text("其他模型").tag("")
                     }
                     if let m = ecnuModels.first(where: { !ecnuCustom && $0.id == llmModel }) {
-                        Text(m.base).font(.caption).foregroundStyle(.secondary)
+                        Text(m.recommended ? "\(m.base)（推荐）" : m.base).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if !isECNU || ecnuCustom {
@@ -348,4 +348,14 @@ struct IntroView: View {
 struct EcnuModel: Decodable {
     let id: String
     let base: String
+    var recommended = false
+
+    enum CodingKeys: String, CodingKey { case id, base, recommended }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        base = try c.decode(String.self, forKey: .base)
+        recommended = (try? c.decode(Bool.self, forKey: .recommended)) ?? false
+    }
 }

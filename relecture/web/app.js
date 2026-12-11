@@ -582,6 +582,7 @@ async function viewSettings() {
   renderCourses();
   // ChatECNU's chat models and what each runs on, read from its docs; empty if unreachable.
   const [s, ecnuModels] = await Promise.all([api("/settings"), api("/settings/ecnu-models").catch(() => [])]);
+  const baseNote = (m) => (m.recommended ? `${m.base}（推荐）` : m.base);
   const keyPh = (has) => (has ? "已保存" : "");
   const presets = [
     ["https://chat.ecnu.edu.cn/open/api/v1|ecnu-plus", "ChatECNU"],
@@ -617,7 +618,7 @@ async function viewSettings() {
         <mdui-text-field variant="outlined" label="API Key" data-k="llm.api_key" type="password" toggle-password autocomplete="off" helper="${keyPh(s.llm.has_key)}"></mdui-text-field>
         <p class="hint" id="ecnu-key" hidden>在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p>
         <mdui-select variant="outlined" label="模型" id="ecnu-model" hidden>
-          ${ecnuModels.map((m) => `<mdui-menu-item value="${esc(m.id)}" end-text="${esc(m.base)}">${esc(m.id)}</mdui-menu-item>`).join("")}
+          ${ecnuModels.map((m) => `<mdui-menu-item value="${esc(m.id)}" end-text="${esc(baseNote(m))}">${esc(m.id)}</mdui-menu-item>`).join("")}
           <mdui-menu-item value="custom">其他模型</mdui-menu-item>
         </mdui-select>
         <mdui-text-field variant="outlined" label="模型" data-k="llm.model" value="${esc(s.llm.model)}"></mdui-text-field>
@@ -666,7 +667,7 @@ async function viewSettings() {
     const ecnu = cur.startsWith("https://chat.ecnu.edu.cn/") && ecnuModels.length > 0;
     const known = ecnuModels.find((m) => m.id === field("llm.model").value);
     if (ecnu && ecnuModel.value !== "custom") ecnuModel.value = known ? known.id : "custom";
-    ecnuModel.helper = ecnuModel.value !== "custom" && known ? known.base : "";
+    ecnuModel.helper = ecnuModel.value !== "custom" && known ? baseNote(known) : "";
     ecnuModel.hidden = !ecnu;
     field("llm.model").hidden = ecnu && ecnuModel.value !== "custom";
   };
