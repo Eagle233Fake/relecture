@@ -331,6 +331,14 @@ def test_llm():
         raise HTTPException(400, str(e)[:300])
 
 
+@app.get("/api/settings/ecnu-models")
+def ecnu_models():
+    try:
+        return llm.ecnu_models()
+    except Exception:
+        return []
+
+
 # ---------- frontend ----------
 
 app.mount("/static", StaticFiles(directory=WEB), name="static")

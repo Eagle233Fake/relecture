@@ -550,8 +550,6 @@ const fmtDay = (l) => {
 };
 
 const KIND_ORDER = ["作业", "考试", "考勤", "互动", "通知"];
-// ChatECNU's chat models, with the model family each runs on.
-const ECNU_MODELS = [["ecnu-max", "ecnu-max（DeepSeek）"], ["ecnu-plus", "ecnu-plus（Qwen）"]];
 const KINDS = [["考勤", "考勤点名"], ["互动", "课堂互动"], ["作业", "作业要求"], ["考试", "考试"], ["通知", "课程通知"]];
 const ICON_STYLES = [["macos", "macOS"], ["fluent", "Windows"], ["m1", "Material 1"], ["m2", "Material 2"], ["m3", "Material 3"]];
 
@@ -582,7 +580,8 @@ async function viewPoints(id) {
 
 async function viewSettings() {
   renderCourses();
-  const s = await api("/settings");
+  // ChatECNU's chat models and what each runs on, read from its docs; empty if unreachable.
+  const [s, ecnuModels] = await Promise.all([api("/settings"), api("/settings/ecnu-models").catch(() => [])]);
   const keyPh = (has) => (has ? "已保存" : "");
   const presets = [
     ["https://chat.ecnu.edu.cn/open/api/v1|ecnu-plus", "ChatECNU"],
@@ -618,7 +617,7 @@ async function viewSettings() {
         <mdui-text-field variant="outlined" label="API Key" data-k="llm.api_key" type="password" toggle-password autocomplete="off" helper="${keyPh(s.llm.has_key)}"></mdui-text-field>
         <p class="hint" id="ecnu-key" hidden>在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p>
         <mdui-select variant="outlined" label="模型" id="ecnu-model" hidden>
-          ${ECNU_MODELS.map(([v, label]) => `<mdui-menu-item value="${v}">${label}</mdui-menu-item>`).join("")}
+          ${ecnuModels.map((m) => `<mdui-menu-item value="${esc(m.id)}" end-text="${esc(m.base)}">${esc(m.id)}</mdui-menu-item>`).join("")}
           <mdui-menu-item value="custom">其他模型</mdui-menu-item>
         </mdui-select>
         <mdui-text-field variant="outlined" label="模型" data-k="llm.model" value="${esc(s.llm.model)}"></mdui-text-field>
@@ -663,9 +662,11 @@ async function viewSettings() {
   const ecnuModel = $("#ecnu-model");
   // With ChatECNU the model is picked from its two; "其他模型" opens the name field.
   const matchModel = () => {
-    const ecnu = field("llm.base_url").value.startsWith("https://chat.ecnu.edu.cn/");
-    const known = ECNU_MODELS.some(([v]) => v === field("llm.model").value);
-    if (ecnu && ecnuModel.value !== "custom") ecnuModel.value = known ? field("llm.model").value : "custom";
+    const cur = field("llm.base_url").value;
+    const ecnu = cur.startsWith("https://chat.ecnu.edu.cn/") && ecnuModels.length > 0;
+    const known = ecnuModels.find((m) => m.id === field("llm.model").value);
+    if (ecnu && ecnuModel.value !== "custom") ecnuModel.value = known ? known.id : "custom";
+    ecnuModel.helper = ecnuModel.value !== "custom" && known ? known.base : "";
     ecnuModel.hidden = !ecnu;
     field("llm.model").hidden = ecnu && ecnuModel.value !== "custom";
   };
@@ -679,7 +680,7 @@ async function viewSettings() {
   ecnuModel.addEventListener("change", () => {
     if (!ecnuModel.value) return matchModel();
     if (ecnuModel.value !== "custom") field("llm.model").value = ecnuModel.value;
-    else if (ECNU_MODELS.some(([v]) => v === field("llm.model").value)) field("llm.model").value = "";
+    else if (ecnuModels.some((m) => m.id === field("llm.model").value)) field("llm.model").value = "";
     matchModel();
   });
   // Wait for the fields to render before reading their values.

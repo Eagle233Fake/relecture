@@ -568,3 +568,35 @@ def polish(settings: dict, course: str, segments: list[dict], keywords: list[str
         result.append({**s, "text": new})
     log.info("polish %s: %s", course, stats)
     return result, {**stats, "dropped_lines": dropped}
+
+
+# ---------- ChatECNU's chat models ----------
+#
+# The platform's /models lists names only. Which model each name runs on is in the "底层模型"
+# row of the model table on its developer docs, which need no login; the status page does.
+
+ECNU_DOCS = "https://developer.ecnu.edu.cn/vitepress/llm/model.html"
+_ecnu_cache: tuple[float, list[dict]] = (0.0, [])
+
+
+def ecnu_models() -> list[dict]:
+    """[{"id": "ecnu-max", "base": "DeepSeek-…"}, …] read from the docs, kept for an hour."""
+    import html
+
+    import httpx
+
+    global _ecnu_cache
+    if _ecnu_cache[1] and time.time() - _ecnu_cache[0] < 3600:
+        return _ecnu_cache[1]
+    page = httpx.get(ECNU_DOCS, timeout=10, follow_redirects=True).raise_for_status().text
+    i = page.find("底层模型</td>")
+    if i < 0:
+        return []
+    table = page[page.rfind("<table", 0, i):page.find("</table>", i)]
+    rows = [[html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", r, re.S)]
+            for r in re.findall(r"<tr>(.*?)</tr>", table, re.S)]
+    names = next((r[1:] for r in rows if r and r[0] == "模型"), [])
+    bases = next((r[1:] for r in rows if r and r[0] == "底层模型"), [])
+    out = [{"id": n, "base": b} for n, b in zip(names, bases) if n]
+    _ecnu_cache = (time.time(), out)
+    return out
