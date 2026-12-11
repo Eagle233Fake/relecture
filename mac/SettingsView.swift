@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var llmKey = ""
     @State private var llmHasKey = false
     @State private var llmModel = ""
+    @State private var ecnuCustom = false
     @State private var auto = true
     @State private var kinds: Set<String> = []
     @State private var icon = "macos"
@@ -29,6 +30,8 @@ struct SettingsView: View {
     static let presets = [("https://chat.ecnu.edu.cn/open/api/v1", "ecnu-plus", "ChatECNU"),
                           ("https://api.openai.com/v1", "gpt-4o-mini", "OpenAI"),
                           ("https://api.deepseek.com/v1", "deepseek-chat", "DeepSeek")]
+    /// ChatECNU's chat models, with the model family each runs on.
+    static let ecnuModels = [("ecnu-max", "ecnu-max（DeepSeek）"), ("ecnu-plus", "ecnu-plus（Qwen）")]
     static let kindNames = [("考勤", "考勤点名"), ("互动", "课堂互动"), ("作业", "作业要求"), ("考试", "考试"), ("通知", "课程通知")]
     static let icons = [("macos", "macOS"), ("fluent", "Windows"), ("m1", "Material 1"), ("m2", "Material 2"), ("m3", "Material 3")]
 
@@ -60,7 +63,15 @@ struct SettingsView: View {
                     Text("在 [chat.ecnu.edu.cn](https://chat.ecnu.edu.cn) 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                TextField("模型", text: $llmModel)
+                if isECNU {
+                    Picker("模型", selection: ecnuModel) {
+                        ForEach(Self.ecnuModels, id: \.0) { Text($0.1).tag($0.0) }
+                        Text("其他模型").tag("")
+                    }
+                }
+                if !isECNU || ecnuCustom {
+                    TextField("模型", text: $llmModel)
+                }
                 Toggle("获取文字稿后自动整理", isOn: $auto)
                 LabeledContent("课程事项") {
                     VStack(alignment: .leading, spacing: 4) {
@@ -139,12 +150,25 @@ struct SettingsView: View {
         .task { await load() }
     }
 
+    private var isECNU: Bool { llmBase.hasPrefix("https://chat.ecnu.edu.cn/") }
+
+    /// One of ChatECNU's models, or "" for a name typed in.
+    private var ecnuModel: Binding<String> {
+        Binding(get: { ecnuCustom ? "" : llmModel },
+                set: { v in
+                    ecnuCustom = v.isEmpty
+                    if v.isEmpty { if Self.ecnuModels.contains(where: { $0.0 == llmModel }) { llmModel = "" } }
+                    else { llmModel = v }
+                })
+    }
+
     private var preset: Binding<String> {
         Binding(get: { Self.presets.first { $0.0 == llmBase }?.2 ?? "自定义" },
                 set: { name in
                     guard let p = Self.presets.first(where: { $0.2 == name }) else { return }
                     llmBase = p.0
                     llmModel = p.1
+                    ecnuCustom = false
                 })
     }
 
@@ -170,6 +194,7 @@ struct SettingsView: View {
             llmBase = llm["base_url"] as? String ?? ""
             llmHasKey = llm["has_key"] as? Bool ?? false
             llmModel = llm["model"] as? String ?? ""
+            ecnuCustom = !Self.ecnuModels.contains { $0.0 == llmModel }
             auto = llm["auto"] as? Bool ?? true
             kinds = Set(llm["kinds"] as? [String] ?? [])
             icon = ui["icon"] as? String ?? "macos"

@@ -550,6 +550,8 @@ const fmtDay = (l) => {
 };
 
 const KIND_ORDER = ["作业", "考试", "考勤", "互动", "通知"];
+// ChatECNU's chat models, with the model family each runs on.
+const ECNU_MODELS = [["ecnu-max", "ecnu-max（DeepSeek）"], ["ecnu-plus", "ecnu-plus（Qwen）"]];
 const KINDS = [["考勤", "考勤点名"], ["互动", "课堂互动"], ["作业", "作业要求"], ["考试", "考试"], ["通知", "课程通知"]];
 const ICON_STYLES = [["macos", "macOS"], ["fluent", "Windows"], ["m1", "Material 1"], ["m2", "Material 2"], ["m3", "Material 3"]];
 
@@ -615,6 +617,10 @@ async function viewSettings() {
         <mdui-text-field variant="outlined" label="Base URL" data-k="llm.base_url" value="${esc(s.llm.base_url)}"></mdui-text-field>
         <mdui-text-field variant="outlined" label="API Key" data-k="llm.api_key" type="password" toggle-password autocomplete="off" helper="${keyPh(s.llm.has_key)}"></mdui-text-field>
         <p class="hint" id="ecnu-key" hidden>在 <a href="https://chat.ecnu.edu.cn" target="_blank">chat.ecnu.edu.cn</a> 用学校账号登录，点左下角头像，选“我的令牌”，把 API Key 复制到上面。</p>
+        <mdui-select variant="outlined" label="模型" id="ecnu-model" hidden>
+          ${ECNU_MODELS.map(([v, label]) => `<mdui-menu-item value="${v}">${label}</mdui-menu-item>`).join("")}
+          <mdui-menu-item value="custom">其他模型</mdui-menu-item>
+        </mdui-select>
         <mdui-text-field variant="outlined" label="模型" data-k="llm.model" value="${esc(s.llm.model)}"></mdui-text-field>
         <label class="switch-row">获取文字稿后自动整理<mdui-switch id="auto" ${s.llm.auto !== false ? "checked" : ""}></mdui-switch></label>
         <h3>课程事项</h3>
@@ -654,12 +660,28 @@ async function viewSettings() {
   syncAsr();
 
   const preset = $("#preset");
+  const ecnuModel = $("#ecnu-model");
+  // With ChatECNU the model is picked from its two; "其他模型" opens the name field.
+  const matchModel = () => {
+    const ecnu = field("llm.base_url").value.startsWith("https://chat.ecnu.edu.cn/");
+    const known = ECNU_MODELS.some(([v]) => v === field("llm.model").value);
+    if (ecnu && ecnuModel.value !== "custom") ecnuModel.value = known ? field("llm.model").value : "custom";
+    ecnuModel.hidden = !ecnu;
+    field("llm.model").hidden = ecnu && ecnuModel.value !== "custom";
+  };
   const matchPreset = () => {
     const cur = field("llm.base_url").value;
     const hit = presets.find(([v]) => v !== "custom" && v.split("|")[0] === cur);
     preset.value = hit ? hit[0] : "custom";
     $("#ecnu-key").hidden = !cur.startsWith("https://chat.ecnu.edu.cn/");
+    matchModel();
   };
+  ecnuModel.addEventListener("change", () => {
+    if (!ecnuModel.value) return matchModel();
+    if (ecnuModel.value !== "custom") field("llm.model").value = ecnuModel.value;
+    else if (ECNU_MODELS.some(([v]) => v === field("llm.model").value)) field("llm.model").value = "";
+    matchModel();
+  });
   // Wait for the fields to render before reading their values.
   await customElements.whenDefined("mdui-text-field");
   matchPreset();
@@ -668,6 +690,7 @@ async function viewSettings() {
     const [url, model] = preset.value.split("|");
     field("llm.base_url").value = url;
     field("llm.model").value = model;
+    ecnuModel.value = "";
     matchPreset();
   });
   field("llm.base_url").addEventListener("input", matchPreset);
