@@ -125,6 +125,70 @@ def _start_clean() -> None:
         log.warning("could not clear the app's web data: %r", e)
 
 
+# The SSO login itself is a session cookie on sso.ecnu.edu.cn (and the identity gateway's on
+# sfwg). WebKit keeps session cookies in memory only, so they were gone after every quit and
+# the silent refresh never worked across launches. They are saved with the JWT and put back
+# into the app's WebKit before the first silent refresh of a launch.
+
+
+def _web_cookies() -> list[dict]:
+    """The school sites' session cookies in the app's WebKit (those without an expiry date;
+    WebKit keeps the others on disk itself)."""
+    from PyObjCTools import AppHelper
+    from WebKit import WKWebsiteDataStore
+
+    out, done = [], threading.Event()
+
+    def got(cookies) -> None:
+        for c in cookies or []:
+            if c.domain().lstrip(".").endswith("ecnu.edu.cn") and c.isSessionOnly():
+                out.append({"name": c.name(), "value": c.value(), "domain": c.domain(), "path": c.path(),
+                            "secure": bool(c.isSecure()), "httponly": bool(c.isHTTPOnly())})
+        done.set()
+
+    AppHelper.callAfter(lambda: WKWebsiteDataStore.defaultDataStore().httpCookieStore().getAllCookies_(got))
+    done.wait(5)
+    return out
+
+
+_web_restored = False
+
+
+def _restore_web_cookies() -> None:
+    """Put the saved session cookies back into the app's WebKit, once per launch."""
+    global _web_restored
+    if _web_restored:
+        return
+    _web_restored = True
+    saved = _session().get("web") or []
+    if not saved:
+        return
+    from Foundation import NSHTTPCookie
+    from PyObjCTools import AppHelper
+    from WebKit import WKWebsiteDataStore
+
+    left = threading.Semaphore(0)
+
+    def put() -> None:
+        store = WKWebsiteDataStore.defaultDataStore().httpCookieStore()
+        for c in saved:
+            props = {"Name": c["name"], "Value": c["value"], "Domain": c["domain"], "Path": c["path"]}
+            if c.get("secure"):
+                props["Secure"] = "TRUE"
+            if c.get("httponly"):
+                props["HttpOnly"] = "TRUE"
+            cookie = NSHTTPCookie.cookieWithProperties_(props)
+            if cookie is None:
+                left.release()
+            else:
+                store.setCookie_completionHandler_(cookie, lambda: left.release())
+
+    AppHelper.callAfter(put)
+    for _ in saved:
+        left.acquire(timeout=5)
+    log.info("restored %d saved login cookies", len(saved))
+
+
 def _cookies(win) -> list[dict]:
     out = []
     for jar in win.get_cookies():
@@ -149,6 +213,10 @@ def refresh() -> bool:
         if time.monotonic() - _refreshed_at < 60:
             return True
         try:
+            try:
+                _restore_web_cookies()
+            except Exception:
+                log.exception("restoring the login cookies failed")
             login(hidden=True)
             _refreshed_at = time.monotonic()
             return True
@@ -178,7 +246,12 @@ def _save_session(jwt: str, cookies: list[dict]) -> None:
     global _needs_password
     _needs_password = False
     cookies = [c for c in cookies if c["domain"].lstrip(".").endswith("ecnu.edu.cn")]
-    SESSION_PATH.write_text(json.dumps({"jwt": jwt, "state": {"cookies": cookies}}))
+    try:
+        web = _web_cookies()
+    except Exception:
+        log.exception("reading the login cookies failed")
+        web = _session().get("web") or []
+    SESSION_PATH.write_text(json.dumps({"jwt": jwt, "state": {"cookies": cookies}, "web": web}))
     SESSION_PATH.chmod(0o600)
     for fn in _login_listeners:
         try:
