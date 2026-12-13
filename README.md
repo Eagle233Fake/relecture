@@ -63,4 +63,4 @@ uv run relecture --server    # 只启动服务，在浏览器里打开 http://12
 
 ## License
 
-MIT
+[MIT](LICENSE)
