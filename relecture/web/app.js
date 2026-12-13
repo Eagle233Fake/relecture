@@ -794,7 +794,7 @@ async function viewSettings() {
     e.target.value = "";
     if (!file) return;
     const ok = await confirmBox(
-      "用文件里的课程、文字稿和整理结果替换这台 Mac 上现有的，设置也一并换成文件里的。文件里没有 API Key 和学校登录，导入后要重新填 Key、重新登录。",
+      "用文件里的课程、文字稿和整理结果替换这台 Mac 上现有的内容，设置也换成文件里的。文件里没有 API Key 和学校登录，导入后要重新填 Key、重新登录。",
       "导入"
     );
     if (!ok) return;
