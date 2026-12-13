@@ -80,6 +80,12 @@ def apply(shell: str) -> None:
         if _lib:
             _main(_lib.relecture_glass_close)
         _web.show()
+        # The page sat hidden while the other interface was in use: the user may have signed
+        # in there, or courses may have changed.
+        try:
+            _web.evaluate_js("loadSession(); loadCourses().then(route)")
+        except Exception:
+            log.exception("refreshing the page failed")
 
 
 def _main(fn) -> None:

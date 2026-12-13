@@ -273,6 +273,7 @@ struct CourseView: View {
                 Spacer(minLength: 12)
                 Toggle("只转写上课时间", isOn: Binding(get: { course?.trim ?? false }, set: setTrim))
                     .toggleStyle(.switch)
+                    .help("不转下课后多录的几分钟，以及当天第一节课前的几分钟。")
                     .fixedSize()
             }
             .controlSize(.large)

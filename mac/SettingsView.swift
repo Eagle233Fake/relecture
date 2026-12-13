@@ -50,7 +50,10 @@ struct SettingsView: View {
                     SecureField("API Key", text: $asrKey, prompt: Text(asrHasKey ? "已保存" : ""))
                     TextField("模型", text: $asrModel)
                 }
-                Toggle("只转写上课时间", isOn: $trimDefault)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("只转写上课时间", isOn: $trimDefault)
+                    Text("不转下课后多录的几分钟，以及当天第一节课前的几分钟。").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("大模型") {
                 Picker("服务", selection: preset) {

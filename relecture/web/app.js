@@ -268,7 +268,7 @@ async function viewCourse(id) {
       <mdui-button id="org" variant="tonal" ${toOrganize.length ? "" : "disabled"}>整理（${nClasses(toOrganize)}）</mdui-button>
       <mdui-button variant="outlined" href="#/course/${id}/points" ${lessons.some((l) => l.has_points) ? "" : "disabled"}>课程事项汇总</mdui-button>
       <mdui-button id="ov" variant="outlined" ${ov.ready && ov.status !== "busy" ? "" : "disabled"}>${ov.overview ? "重新生成课程概况" : "生成课程概况"}</mdui-button>
-      <label class="check">只转写上课时间<mdui-switch id="trim" ${course?.trim ? "checked" : ""}></mdui-switch></label>
+      <label class="check" title="不转下课后多录的几分钟，以及当天第一节课前的几分钟。">只转写上课时间<mdui-switch id="trim" ${course?.trim ? "checked" : ""}></mdui-switch></label>
     </div>
     ${lessons.some((l) => l.status === "login") ? `<mdui-card variant="filled" class="notice"><span>ECNU 登录已过期，登录后接着获取。</span><mdui-button variant="text" id="relogin">登录</mdui-button></mdui-card>` : ""}
     <mdui-card variant="filled" class="notice" id="redo" hidden></mdui-card>
@@ -608,6 +608,7 @@ async function viewSettings() {
           <mdui-text-field variant="outlined" label="模型" data-k="asr.model" value="${esc(s.asr.model)}"></mdui-text-field>
         </div>
         <label class="switch-row">只转写上课时间<mdui-switch id="trim-default" ${s.asr.trim_to_class ? "checked" : ""}></mdui-switch></label>
+        <p class="sub">不转下课后多录的几分钟，以及当天第一节课前的几分钟。</p>
       </section>
       <section>
         <h2>大模型</h2>

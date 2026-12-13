@@ -109,7 +109,7 @@ struct SessionButton: View {
             .disabled(store.syncing)
             .help("同步课程")
         } else if store.session.logging_in {
-            ProgressView().controlSize(.small).help("等待登录")
+            Button("登录中…") {}.disabled(true)
         } else if store.session.offline == true {
             Button {
                 Task { await store.loadSession() }
