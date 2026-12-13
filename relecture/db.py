@@ -280,6 +280,12 @@ def course_items(course_id: int) -> tuple[list[list[dict]], int, str]:
     return classes(rows), missing, sig
 
 
+def course_terms() -> dict[str, int]:
+    """How many saved courses each term has."""
+    return {r[0]: r[1] for r in conn().execute(
+        "SELECT term, COUNT(*) FROM courses WHERE term IS NOT NULL AND term != '' GROUP BY term")}
+
+
 def courses() -> list[dict]:
     """Courses with how many classes they have and in how many every recorded period has text."""
     out = [dict(r) for r in conn().execute("SELECT * FROM courses ORDER BY term DESC, name")]

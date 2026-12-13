@@ -18,6 +18,14 @@ struct Course: Decodable, Identifiable, Hashable {
     let classes: Int
     let classes_done: Int
     var trim: Bool
+    let term: String?
+}
+
+struct Term: Decodable, Identifiable, Hashable {
+    let code: String
+    let name: String
+    let current: Bool
+    var id: String { code }
 }
 
 struct Session: Decodable {
@@ -40,6 +48,12 @@ final class Store {
     var showSettings = false
     var showIntro = false
     var courses: [Course] = []
+    var terms: [Term] = []
+    /// The term whose courses the sidebar lists; remembered across launches.
+    var term = UserDefaults.standard.string(forKey: "term") ?? ""
+    /// Past terms synced with nothing to show, and why: no classes in the timetable, or every
+    /// recording deleted from the platform.
+    var emptyTerms: [String: String] = [:]
     var loaded = false
     var syncing = false
     var session = Session()
@@ -111,7 +125,25 @@ final class Store {
 
     func loadCourses() async {
         await run { courses = try await get("courses") }
+        if term.isEmpty, let newest = courses.compactMap(\.term).max() { term = newest }
         loaded = true
+    }
+
+    var termCourses: [Course] { courses.filter { term.isEmpty || $0.term == term } }
+
+    func loadTerms() async {
+        guard let got: [Term] = try? await get("terms") else { return }
+        terms = got
+        let chosen = UserDefaults.standard.string(forKey: "term")
+        if !got.contains(where: { $0.code == term }) || chosen == nil,
+           let pick = got.first(where: \.current) ?? got.first {
+            term = pick.code
+        }
+    }
+
+    func chooseTerm(_ code: String) {
+        term = code
+        UserDefaults.standard.set(code, forKey: "term")
     }
 
     func loadSession() async {
@@ -136,7 +168,11 @@ final class Store {
         syncing = true
         defer { syncing = false }
         await run {
-            _ = try await call("sync", method: "POST")
+            let data = try await call("sync", method: "POST", body: term.isEmpty ? [:] : ["term": term])
+            let r = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            if let n = r?["courses"] as? Int, n == 0, let t = r?["term"] as? String {
+                emptyTerms[t] = (r?["listed"] as? Int ?? 0) > 0 ? "这学期的课在平台上已经没有回放了" : "这学期的课表里没有课"
+            }
             courses = try await get("courses")
         }
     }

@@ -66,7 +66,7 @@ async function loadSession() {
   }
   if (session.logged_in && !loadSession.wasIn) {
     loadSession.wasIn = true;
-    if (!courses.length) syncCourses();
+    if (!termCourses().length) syncCourses();
   }
 }
 
@@ -82,18 +82,26 @@ async function loadQueue() {
   setTimeout(loadQueue, q.lessons ? 5000 : 15000);
 }
 
+let syncing = false;
+// Past terms synced with nothing to show: "none" (no classes in the timetable) or "deleted"
+// (the platform has deleted every recording).
+const emptyTerms = new Map();
+
 async function syncCourses() {
   const btn = $("#sync");
-  btn.loading = true;
+  btn.loading = syncing = true;
+  if (!termCourses().length) route();
   try {
-    const r = await api("/sync", { method: "POST" });
+    const r = await api("/sync", { method: "POST", body: JSON.stringify(term ? { term } : {}) });
+    if (!r.courses) emptyTerms.set(r.term, r.listed ? "deleted" : "none");
     await loadCourses();
+    loadTerms();
     toast(`已同步 ${r.courses} 门课`);
-    route();
   } catch (e) {
     toast(e.message);
   } finally {
-    btn.loading = false;
+    btn.loading = syncing = false;
+    route();
   }
 }
 $("#sync").onclick = syncCourses;
@@ -104,11 +112,62 @@ let courses = [];
 
 async function loadCourses() {
   courses = await api("/courses");
+  if (!term && courses.length) term = courses.map((c) => c.term || "").sort().at(-1);
   renderCourses();
 }
 
+// ---------- terms ----------
+
+let terms = [];
+let term = localStorage.getItem("term") || "";
+
+function termCourses() {
+  return courses.filter((c) => !term || c.term === term);
+}
+
+async function loadTerms() {
+  try {
+    terms = await api("/terms");
+  } catch {
+    return;
+  }
+  const current = terms.find((t) => t.current)?.code;
+  if (!terms.some((t) => t.code === term) || (!localStorage.getItem("term") && current)) {
+    term = current || terms[0]?.code || term;
+  }
+  renderTerms();
+  renderCourses();
+}
+
+function renderTerms() {
+  const sel = $("#term");
+  sel.hidden = terms.length < 2;
+  sel.innerHTML = terms.map((t) => `<mdui-menu-item value="${esc(t.code)}">${esc(t.name)}</mdui-menu-item>`).join("");
+  sel.value = term;
+}
+
+$("#term").addEventListener("change", (e) => {
+  const code = e.target.value;
+  if (!code) return (e.target.value = term); // picking the chosen term again clears the select
+  if (code === term) return;
+  term = code;
+  localStorage.setItem("term", code);
+  renderCourses();
+  const mine = termCourses();
+  if (mine.length) location.hash = `#/course/${mine[0].id}`;
+  else {
+    location.hash = "#/";
+    if (session.logged_in && !emptyTerms.has(code)) syncCourses();
+  }
+});
+
 function renderCourses(activeId) {
-  $("#courses").innerHTML = courses
+  const active = courses.find((c) => c.id === activeId);
+  if (active?.term && active.term !== term) {
+    term = active.term; // opened from a link into another term
+    $("#term").value = term;
+  }
+  $("#courses").innerHTML = termCourses()
     .map(
       (c) => `<mdui-list-item rounded href="#/course/${c.id}" ${c.id === activeId ? "active" : ""}
         headline="${esc(c.name)}" description="${esc(c.teachers)}">
@@ -777,13 +836,13 @@ async function viewSettings() {
 
 function viewHome() {
   renderCourses();
-  if (!session.logged_in && !courses.length) {
-    $("#page").innerHTML = `<p class="empty">登录学校账号后同步课程。</p>`;
-  } else if (!courses.length) {
-    $("#page").innerHTML = `<p class="empty">还没有课程。</p>`;
-  } else {
-    location.hash = `#/course/${courses[0].id}`;
-  }
+  const mine = termCourses();
+  if (mine.length) location.hash = `#/course/${mine[0].id}`;
+  else if (syncing) $("#page").innerHTML = `<p class="empty">正在获取这学期的课程…</p>`;
+  else if (!session.logged_in) $("#page").innerHTML = `<p class="empty">登录学校账号后同步课程。</p>`;
+  else if (emptyTerms.get(term) === "deleted") $("#page").innerHTML = `<p class="empty">这学期的课在平台上已经没有回放了。</p>`;
+  else if (emptyTerms.get(term) === "none") $("#page").innerHTML = `<p class="empty">这学期的课表里没有课。</p>`;
+  else $("#page").innerHTML = `<p class="empty">还没有课程。</p>`;
 }
 
 function route() {
@@ -815,6 +874,7 @@ window.addEventListener("hashchange", () => drawer.modal && (drawer.open = false
 
 (async () => {
   await loadCourses();
+  loadTerms();
   // Not awaited: when the saved login has expired, the check first tries a silent renewal,
   // which can take a while. The page shouldn't wait for it.
   loadSession();

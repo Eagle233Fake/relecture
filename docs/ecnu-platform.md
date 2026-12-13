@@ -19,7 +19,8 @@
 
 | 用途 | 方法与路径 | 关键字段 |
 |---|---|---|
-| 学期列表 | `GET /v1/list/termYear` | `acyeCode`（如 2026-2027）、`acteTerm`、`currentTerm` |
+| 学期列表 | `GET /v1/list/termYear` | `id`、`acyeCode`（如 2026-2027）、`acteTerm`（1 秋季、2 春季、3 夏季）、`acteBeginDate`/`acteEndDate`（毫秒）、`currentTerm` |
+| 我的课表（任一学期） | `GET /v1/myself/curriculum?acteId={学期 id}&courBeginTime=2025-09-15 00:00:00&courEndTime=2026-02-01 23:59:59&page.pageIndex=1&page.pageSize=1000` | `data.records[]`：每节课一条，`id`（节次 ID）、`teclId`、`subjName`、`teclTeacNames`、`vodDeleteStatus`。时间必须带时分秒，只写日期或传毫秒都报“服务内部异常”；`pageSize` 最大 1000 |
 | 我的课程（当前学期） | `GET /v1/group_subject_vod_list/t-1?page.pageIndex=1&page.pageSize=50` | `data.records[]`：`teclId`（教学班 ID）、`subjName`、`teacNames`、`courTimes`（节次数） |
 | 某门课的所有节次 | `GET /v1/subject_vod_list_new?page.pageIndex=1&page.pageSize=1000&teclIds={teclId}&schoolOpenStatusFlag=false` | `data.records[]`：`id`（节次 ID，后面叫 courseId）、`courBeginTime`、`courEndTime`、`weekNumber`、`vodStatus` |
 | 某节课的视频地址 | `GET /v1/course_vod_urls_new?courseId={id}` | `data.courseVodViewList[]`：`url`（带 `auth_key` 签名的 MP4）、`viewNum`（机位）、`vodTime`（秒） |
@@ -27,6 +28,12 @@
 | 这节课有哪些 AI 结果 | `POST /v1/course/ai/getAiFunctionShow`，body `{"courseId": id}` | `pptShow`、`transferShow`（有转写）、`courseSummaryShow`（有概要） |
 | 平台转写 | `GET /v1/course_vod_subtitle_with_keyword?courseId={id}` | `data.courseTransferEsDtoList[]`：`bg`/`ed`（毫秒）、`res`（文字） |
 | 平台概要 | `GET /v1/course/ai/textSummary/{id}` | `data.summary.fullOverview`（全课概述）、`data.summary.documentSkims[]`（`overview` 小标题、`content`、`timeRanges` 秒）、`data.mindmap.nodes`（思维导图） |
+
+## 往学期
+
+“我的课程”只返回当前学期的课，网页端调用时也不带学期参数。往学期的课从“我的课表”按学期查出教学班，再用“某门课的所有节次”取节次，这一步不分学期。
+
+**平台会删除旧回放**。2026-12-13 实测：2025 秋季学期 387 节里 177 节 `vodDeleteStatus=2`（已删除），删掉的是学期前半段；2024–2025 学年三个学期几乎全删了。被删的节不出现在“某门课的所有节次”里，也取不到视频地址。所以 Relecture 同步往学期时，跳过一节回放都不剩的课；想留的课最好趁早获取。
 
 ## 视频
 

@@ -265,12 +265,49 @@ def check() -> bool:
         return False
 
 
-def current_term() -> str:
-    terms = _get("/v1/list/termYear")
-    for t in terms:
-        if t.get("currentTerm"):
-            return f"{t['acyeCode']}-{t['acteTerm']}"
-    return ""
+_SEASON = {1: "秋季", 2: "春季", 3: "夏季"}
+
+
+def term_name(code: str) -> str:
+    """"2025-2026-1" -> "2025 秋季学期". Term 1 starts in the autumn of the first year,
+    terms 2 (spring) and 3 (summer) in the second."""
+    try:
+        first, second, n = code.split("-")
+        n = int(n)
+        return f"{first if n == 1 else second} {_SEASON[n]}学期"
+    except (ValueError, KeyError):
+        return code
+
+
+def terms() -> list[dict]:
+    """The school's terms, newest first: code (2025-2026-1), the platform's id, its dates."""
+    return [
+        {"code": f"{t['acyeCode']}-{t['acteTerm']}", "id": t["id"], "begin": t["acteBeginDate"],
+         "end": t["acteEndDate"], "current": bool(t.get("currentTerm"))}
+        for t in _get("/v1/list/termYear")
+    ]
+
+
+def term_courses(term: dict) -> list[dict]:
+    """Teaching classes the user had in a term, read from their timetable for it. The course
+    list behind my_courses() only covers the current term."""
+    from datetime import datetime, timedelta, timezone
+
+    china = timezone(timedelta(hours=8))
+    day = lambda ms: datetime.fromtimestamp(ms / 1000, china).strftime("%Y-%m-%d")
+    out: dict[int, dict] = {}
+    for page in range(1, 20):  # one record per lesson; 1000 is the most a page holds
+        data = _get("/v1/myself/curriculum", {
+            "acteId": term["id"], "courBeginTime": f"{day(term['begin'])} 00:00:00",
+            "courEndTime": f"{day(term['end'])} 23:59:59", "page.pageIndex": page, "page.pageSize": 1000,
+        })
+        records = data.get("records") or []
+        for r in records:
+            out.setdefault(r["teclId"], {"id": r["teclId"], "name": r["subjName"],
+                                         "teachers": r.get("teclTeacNames") or r.get("teacNames") or []})
+        if len(records) < 1000:
+            break
+    return list(out.values())
 
 
 def my_courses() -> list[dict]:

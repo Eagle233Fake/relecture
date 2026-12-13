@@ -41,6 +41,8 @@ mdui-top-app-bar-title { flex: 1; }
 #session { display: inline-flex; align-items: center; gap: 4px; }
 
 #drawer mdui-list { padding: 12px; }
+#drawer #term { display: block; margin: 12px 12px 0; }
+#drawer #term + mdui-list { padding-top: 8px; }
 #drawer mdui-list-item { --shape-corner-rounded: 28px; margin-bottom: 2px; }
 #drawer .count { font-size: 12px; font-weight: 500; }
 

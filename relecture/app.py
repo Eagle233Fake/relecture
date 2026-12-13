@@ -106,15 +106,50 @@ async def import_data(request: Request):
 # ---------- courses ----------
 
 
+class SyncBody(BaseModel):
+    term: str | None = None  # e.g. 2025-2026-1; the current term when left out
+
+
 @app.post("/api/sync")
-def sync():
-    term = _platform_call(ecnu.current_term)
-    courses = _platform_call(ecnu.my_courses)
+def sync(body: SyncBody | None = None):
+    terms = _platform_call(ecnu.terms)
+    want = body.term if body and body.term else None
+    term = next((t for t in terms if (t["code"] == want if want else t["current"])), None)
+    if term is None:
+        raise HTTPException(404, "课程平台上没有这个学期")
+    if term["current"]:
+        courses = _platform_call(ecnu.my_courses)
+    else:
+        courses = _platform_call(ecnu.term_courses, term)
+    n = 0
     for c in courses:
-        db.upsert_course(c["id"], c["name"], c["teachers"], term)
-        for lesson in _platform_call(ecnu.lessons, c["id"]):
+        lessons = _platform_call(ecnu.lessons, c["id"])
+        # The platform deletes recordings after a while; a past course with none left is skipped.
+        if not lessons and not term["current"]:
+            continue
+        db.upsert_course(c["id"], c["name"], c["teachers"], term["code"])
+        for lesson in lessons:
             db.upsert_lesson(lesson)
-    return {"courses": len(courses)}
+        n += 1
+    return {"courses": n, "listed": len(courses), "term": term["code"]}
+
+
+@app.get("/api/terms")
+def terms():
+    """Terms to choose from: the platform's, plus any the saved courses belong to. Works
+    offline from the saved courses alone."""
+    saved = db.course_terms()
+    try:
+        live = ecnu.terms() if ecnu.has_session() else []
+    except Exception:
+        live = []
+    out = {t["code"]: {"code": t["code"], "current": t["current"]} for t in live}
+    for code in saved:
+        out.setdefault(code, {"code": code, "current": False})
+    for t in out.values():
+        t["name"] = ecnu.term_name(t["code"])
+        t["courses"] = saved.get(t["code"], 0)
+    return sorted(out.values(), key=lambda t: t["code"], reverse=True)
 
 
 @app.get("/api/courses")

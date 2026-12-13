@@ -6,18 +6,40 @@ struct ContentView: View {
     @State var store: Store
     @State private var selection: Course.ID?
 
+    private func chooseTerm(_ code: String) {
+        guard code != store.term else { return }
+        store.chooseTerm(code)
+        selection = store.termCourses.first?.id
+        if store.termCourses.isEmpty && store.session.logged_in && store.emptyTerms[code] == nil {
+            Task { await store.sync() }
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
-            List(store.courses, selection: $selection) { course in
+            List(store.termCourses, selection: $selection) { course in
                 CourseRow(course: course)
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 400)
+            .safeAreaInset(edge: .top) {
+                if store.terms.count > 1 {
+                    Picker("学期", selection: Binding(get: { store.term }, set: chooseTerm)) {
+                        ForEach(store.terms) { Text($0.name).tag($0.code) }
+                    }
+                    .labelsHidden()
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+                }
+            }
             .overlay {
-                if store.loaded && store.courses.isEmpty {
+                if store.syncing && store.termCourses.isEmpty {
+                    ProgressView("正在获取这学期的课程…")
+                } else if store.loaded && store.termCourses.isEmpty {
                     ContentUnavailableView {
-                        Label("还没有课程", systemImage: "books.vertical")
+                        Label(store.emptyTerms[store.term] ?? "还没有课程",
+                              systemImage: "books.vertical")
                     } actions: {
-                        if store.session.logged_in {
+                        if store.session.logged_in && store.emptyTerms[store.term] == nil {
                             Button("同步课程") { Task { await store.sync() } }
                                 .disabled(store.syncing)
                         }
@@ -41,9 +63,9 @@ struct ContentView: View {
             }
         }
         .onChange(of: selection) { store.path = [] }
-        .onChange(of: store.courses) {
-            if selection == nil || !store.courses.contains(where: { $0.id == selection }) {
-                selection = store.courses.first?.id
+        .onChange(of: store.termCourses) {
+            if selection == nil || !store.termCourses.contains(where: { $0.id == selection }) {
+                selection = store.termCourses.first?.id
             }
         }
         .toolbar {
@@ -78,7 +100,8 @@ struct ContentView: View {
         .task {
             await store.loadSession()
             await store.loadCourses()
-            if selection == nil { selection = store.courses.first?.id }
+            if selection == nil { selection = store.termCourses.first?.id }
+            await store.loadTerms()
             let seen = (try? await store.object("settings"))?["ui"] as? [String: Any]
             if let seen, seen["seen_intro"] as? Int != IntroView.version { store.showIntro = true }
         }
