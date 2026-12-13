@@ -235,8 +235,10 @@ def course_overview(course_id: int, force: bool = False) -> bool:
     row = db.conn().execute("SELECT overview_sig, overview_status FROM courses WHERE id=?", (course_id,)).fetchone()
     if not row or row["overview_status"] == "busy":
         return False
-    _, missing, sig = db.course_items(course_id)
-    if missing or (not force and sig == row["overview_sig"]):
+    classes, missing, sig = db.course_items(course_id)
+    if missing or not any(l["has_points"] for g in classes for l in g):
+        return False
+    if not force and sig == row["overview_sig"]:
         return False
     if any(l["status"] in RUNNING or l["ai_status"] in db.AI_BUSY for l in db.lessons(course_id)):
         return False
@@ -351,6 +353,9 @@ class Silent(RuntimeError):
 
 
 SILENT_TEXT = "这节课的录像没有声音"
+# The recording has sound, but speech detection found no one talking in it (an empty room,
+# a class that wasn't held). Also a silent lesson: nothing to read or organize.
+NO_SPEECH_TEXT = "录像里没有识别到说话"
 
 
 def _pick_view(views: list[dict]) -> dict:
@@ -506,6 +511,10 @@ def _transcribe(lesson_id: int) -> None:
             seg["end"] = round(seg["end"] + offset, 2)
         global _lecture_seconds
         _lecture_seconds = time.time() - started
+        if not segments:
+            db.set_lesson(lesson_id, status="silent", progress=None, error=NO_SPEECH_TEXT, audio_path=None)
+            audio.unlink(missing_ok=True)
+            return
         summary, mindmap = ecnu.platform_summary(lesson_id)
         span = window or (None, None)  # recorded so the page can say what was transcribed
         extra = {"p_summary": summary} if summary else {}

@@ -288,8 +288,8 @@ def course_overview(course_id: int):
                     ref["begin_time"] = begin.get(ref["lesson"])
     return {"overview": overview, "status": r["overview_status"], "error": r["overview_error"],
             "stale": bool(overview) and (missing > 0 or sig != r["overview_sig"]),
-            "missing": sum(any(not l["has_points"] for l in g) for g in classes),
-            "ready": not missing}
+            "missing": sum(any(l["has_text"] and not l["has_points"] for l in g) for g in classes),
+            "ready": not missing and any(l["has_points"] for g in classes for l in g)}
 
 
 @app.post("/api/courses/{course_id}/overview")

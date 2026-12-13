@@ -159,7 +159,7 @@ function aiNote(l) {
 
 function statusCell(l) {
   if (l.status === "error") return `<span class="state-error">${esc(l.error)}</span>`;
-  if (l.status === "silent") return `<span class="sub">录像没有声音</span>`;
+  if (l.status === "silent") return `<span class="sub">${esc(l.error || "录像没有声音")}</span>`;
   if (l.status === "done") return `<span class="state-done">${doneLabel(l)}</span>${aiNote(l)}`;
   if (RUNNING.includes(l.status)) {
     if (l.status === "login") return `<span class="state-run">等待登录</span>`;

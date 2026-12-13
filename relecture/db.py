@@ -104,6 +104,9 @@ def _migrate(c: sqlite3.Connection) -> None:
     c.execute("UPDATE lessons SET ai_job='digest' WHERE ai_status IS NOT NULL AND ai_job IS NULL")
     # Silent recordings used to be a plain error that could be fetched again.
     c.execute("UPDATE lessons SET status='silent' WHERE status='error' AND error='这节课的录像没有声音'")
+    # Our transcription of a recording with no speech in it used to be saved as an empty text.
+    c.execute("""UPDATE lessons SET status='silent', error='录像里没有识别到说话', l_text=NULL, transcript=NULL,
+                 source=NULL WHERE status='done' AND transcript='[]' AND (p_text IS NULL OR p_text='[]')""")
     course_cols = {r[1] for r in c.execute("PRAGMA table_info(courses)")}
     if "p_polished" not in {r[1] for r in c.execute("PRAGMA table_info(lessons)")}:
         c.execute("ALTER TABLE lessons ADD COLUMN p_polished TEXT")
@@ -264,9 +267,12 @@ def course_items(course_id: int) -> tuple[list[list[dict]], int, str]:
     have no items yet; and a fingerprint of all of it. A new lesson, or items that change after
     a re-organize or a switch of text, change the fingerprint, which marks the overview stale."""
     rows = [dict(r) for r in conn().execute(
-        "SELECT id, course_id, begin_time, end_time, points FROM lessons "
+        "SELECT id, course_id, begin_time, end_time, points, "
+        "transcript IS NOT NULL AND transcript != '[]' AS has_text FROM lessons "
         "WHERE course_id=? AND has_video=1 ORDER BY begin_time", (course_id,))]
-    missing = sum(r["points"] is None for r in rows)
+    # Only lessons with text can have items: ones not fetched yet, or with no speech in them,
+    # don't hold the overview back.
+    missing = sum(r["has_text"] and r["points"] is None for r in rows)
     sig = hashlib.sha1(json.dumps([[r["id"], r["points"]] for r in rows]).encode()).hexdigest()
     for r in rows:
         r["has_points"] = r["points"] is not None
@@ -296,7 +302,7 @@ def lessons(course_id: int) -> list[dict]:
                   platform_text, source, stage_started, span_start, span_end, ai_job, ai_status, ai_error,
                   points IS NOT NULL AS has_points, polished IS NOT NULL AS has_polished,
                   summary IS NOT NULL AS has_summary, class_summary IS NOT NULL AS has_class_summary,
-                  transcript IS NOT NULL AS has_text,
+                  transcript IS NOT NULL AND transcript != '[]' AS has_text,
                   p_text IS NOT NULL AS has_platform, l_text IS NOT NULL AS has_local
            FROM lessons WHERE course_id=? ORDER BY begin_time""",
         (course_id,),

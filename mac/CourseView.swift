@@ -159,7 +159,7 @@ struct PeriodState: Equatable {
         case "error":
             self.init(text: l.error ?? "失败", tone: .error)
         case "silent":
-            self.init(text: "录像没有声音", tone: .plain)
+            self.init(text: l.error ?? "录像没有声音", tone: .plain)
         case "done":
             let label: String
             if l.source == "platform" { label = "平台已转写" }
