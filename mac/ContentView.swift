@@ -88,14 +88,6 @@ struct ContentView: View {
                 }
                 .help("设置")
             }
-            ToolbarItem {
-                Button {
-                    Glass.send("web:")
-                } label: {
-                    Label("切换到 Material 界面", systemImage: "rectangle.2.swap")
-                }
-                .help("切换到 Material 界面")
-            }
         }
         .task {
             await store.loadSession()
@@ -130,7 +122,7 @@ struct SessionButton: View {
                 Label("同步课程", systemImage: "arrow.triangle.2.circlepath")
             }
             .disabled(store.syncing)
-            .help("同步课程")
+            .help("同步这学期的课程")
         } else if store.session.logging_in {
             Button("登录中…") {}.disabled(true)
         } else if store.session.offline == true {

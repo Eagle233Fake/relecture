@@ -289,7 +289,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 9; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 10; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
