@@ -12,6 +12,7 @@ current one finishes; at most LOOKAHEAD lectures wait on disk.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -38,14 +39,16 @@ _ai = ThreadPoolExecutor(2, thread_name_prefix="relecture-ai")
 _started = False
 
 
-def enqueue(lesson_ids: list[int], local: bool = False) -> None:
+def enqueue(lesson_ids: list[int], local: bool = False, fresh: bool = False) -> None:
     """Queue lessons. Platform-transcribed ones are imported unless `local` asks for our
-    own transcription."""
+    own transcription. `fresh` marks them new to the user once they arrive (fetched without
+    the user asking)."""
     for lid in lesson_ids:
         lesson = db.lesson(lid)
         if not lesson or lesson["status"] == "silent":
             continue
-        db.set_lesson(lid, status="queued", progress=None, error=None, want_local=1 if local else 0)
+        db.set_lesson(lid, status="queued", progress=None, error=None, want_local=1 if local else 0,
+                      view_rank=0, **({"fresh": 1} if fresh else {}))
         if lesson["platform_text"] and not local:
             _imports.submit(_import_platform, lid)
     _wake_download.set()
@@ -98,6 +101,13 @@ def _import_once(lesson_id: int) -> None:
     if not segments:
         # Flag said yes but nothing came back: fall back to our own transcription.
         db.set_lesson(lesson_id, platform_text=0, status="queued")
+        _wake_download.set()
+        return
+    if no_lecture(segments, db.lesson(lesson_id)):
+        # The platform transcribed room noise. Its recognizer may have listened to the wrong
+        # camera: transcribe it ourselves, which tries each camera with sound in turn.
+        log.info("%s: platform text is only noise, transcribing ourselves", lesson_id)
+        db.set_lesson(lesson_id, status="queued", want_local=1, view_rank=0)
         _wake_download.set()
         return
     summary, mindmap = ecnu.platform_summary(lesson_id)
@@ -323,27 +333,84 @@ def sync_term(code: str | None = None) -> dict | None:
     if appeared and config.load()["asr"].get("auto_fetch", True):
         new = [lid for lid in appeared if (db.lesson(lid) or {}).get("status") == "new"]
         log.info("new recordings: %s", new)
-        enqueue(new)
+        enqueue(new, fresh=True)
     return {"courses": n, "listed": len(courses), "term": term["code"], "fetched": len(new)}
 
 
 SYNC_EVERY = 2 * 3600  # recordings show up some hours after class
 
+# Failed fetches and organizing are tried again on each round, up to this many times per
+# launch: most failures are a dropped connection or a busy model service, but some (a
+# recording that can't be read) fail every time.
+AUTO_RETRIES = 3
+_retries: dict[tuple[str, int], int] = {}
+
+
+def _take_retry(kind: str, key: int) -> bool:
+    n = _retries.get((kind, key), 0)
+    if n >= AUTO_RETRIES:
+        return False
+    _retries[(kind, key)] = n + 1
+    return True
+
+
+def retry_failed() -> dict:
+    """Queue again what failed: fetches, organizing, course overviews."""
+    c = db.conn()
+    fetch = [r for r in c.execute("SELECT id, want_local FROM lessons WHERE status='error'") if _take_retry("fetch", r["id"])]
+    for local in (0, 1):
+        ids = [r["id"] for r in fetch if r["want_local"] == local]
+        if ids:
+            enqueue(ids, local=bool(local))
+    org, overviews = [], []
+    if llm_ready():
+        org = [r[0] for r in c.execute("SELECT id FROM lessons WHERE ai_status='error'") if _take_retry("organize", r[0])]
+        for lid in org:
+            db.set_lesson(lid, ai_status=None)  # so organize doesn't skip it as busy
+        organize(org)
+        overviews = [r[0] for r in c.execute("SELECT id FROM courses WHERE overview_status='error'")
+                     if _take_retry("overview", r[0])]
+        for cid in overviews:
+            course_overview(cid, force=True)
+    if fetch or org or overviews:
+        log.info("retrying failed: fetch %s, organize %s, overview %s", [r["id"] for r in fetch], org, overviews)
+    return {"fetch": len(fetch), "organize": len(org), "overview": len(overviews)}
+
 
 def _sync_loop() -> None:
-    """While the app is open, sync the current term every few hours so new recordings get
-    fetched without the user pressing anything. Skipped while signed out: it must not open
-    a login window by itself."""
+    """While the app is open, every few hours: try again what failed, and sync the current term
+    so new recordings get fetched without the user pressing anything. Skipped while signed out:
+    it must not open a login window by itself."""
     time.sleep(120)
     while True:
-        if config.load()["asr"].get("auto_fetch", True) and not ecnu.needs_login():
+        if not ecnu.needs_login():
             try:
-                sync_term()
+                retry_failed()
+                if config.load()["asr"].get("auto_fetch", True):
+                    sync_term()
             except ecnu.NotLoggedIn:
                 pass
             except Exception:
                 log.exception("automatic sync failed")
         time.sleep(SYNC_EVERY)
+
+
+def _recheck_no_speech() -> None:
+    """Once, after the update that tells empty rooms from lectures: lessons that came out with
+    no speech, or with only scattered words, are tried again on the other cameras (the platform's
+    noisy ones on all of them, ours from the second loudest on)."""
+    if db.data_version() >= 1:
+        return
+    c = db.conn()
+    again = [(r[0], 1) for r in c.execute("SELECT id FROM lessons WHERE status='silent' AND error=?", (OLD_NO_SPEECH_TEXT,))]
+    for r in c.execute("SELECT id, source, begin_time, end_time, transcript FROM lessons WHERE status='done'"):
+        if no_lecture(json.loads(r["transcript"] or "[]"), r):
+            again.append((r["id"], 1 if r["source"] == "local" else 0))
+    for lid, rank in again:
+        db.set_lesson(lid, status="queued", progress=None, error=None, want_local=1, view_rank=rank)
+    if again:
+        log.info("checking other cameras for lessons with no lecture: %s", again)
+    db.set_data_version(1)
 
 
 def _resume_after_login() -> None:
@@ -361,6 +428,7 @@ def start() -> None:
         return
     _started = True
     db.reset_stuck()
+    _recheck_no_speech()
     pending = db.ai_pending()
     for lid in pending:
         db.set_lesson(lid, ai_status=None)  # so organize doesn't skip them as busy
@@ -407,22 +475,58 @@ class Silent(RuntimeError):
 
 
 SILENT_TEXT = "这节课的录像没有声音"
-# The recording has sound, but speech detection found no one talking in it (an empty room,
-# a class that wasn't held). Also a silent lesson: nothing to read or organize.
-NO_SPEECH_TEXT = "录像里没有识别到说话"
+# The recording has sound, but no camera has a lecture on it: speech detection found no one
+# talking, or only scattered words (an empty room, a class that wasn't held). Also a silent
+# lesson: nothing to read or organize.
+NO_LECTURE_TEXT = "录像里没有讲课，应该没有上课"
+OLD_NO_SPEECH_TEXT = "录像里没有识别到说话"
+
+# A lecture is 150 to 300 characters a minute. Recordings of an empty room come out at under 30:
+# a few words heard in the noise, or made up by the recognizer. Ones well below this are
+# treated as no class.
+LECTURE_CHARS_PER_MINUTE = 30
 
 
-def _pick_view(views: list[dict]) -> dict:
+def no_lecture(segments: list[dict], lesson: dict) -> bool:
+    from datetime import datetime
+
+    try:
+        minutes = (datetime.fromisoformat(lesson["end_time"]) - datetime.fromisoformat(lesson["begin_time"])).total_seconds() / 60
+    except (TypeError, ValueError):
+        minutes = 45
+    chars = sum(len(s["text"].strip()) for s in segments)
+    return chars < LECTURE_CHARS_PER_MINUTE * max(minutes, 10)
+
+
+class NoLecture(RuntimeError):
+    """No camera view left to try has a lecture on it."""
+
+
+def mark_no_lecture(lesson_id: int) -> None:
+    """The lesson has no lecture: drop whatever text it had, and organize the rest of its class
+    again (its course items were taken with this lesson's text in them)."""
+    db.set_lesson(lesson_id, status="silent", progress=None, error=NO_LECTURE_TEXT, audio_path=None,
+                  source=None, l_text=None, p_text=None, view_rank=0, fresh=0)
+    after_text(lesson_id)
+
+
+def _pick_view(views: list[dict], rank: int = 0) -> dict:
     """The camera view whose audio track carries the lecture. Each view has its own track and
-    only one has the lecturer's mic; the others are faint room audio or silence."""
+    usually only one has the lecturer's mic; the others are faint room audio or silence. That
+    is the loudest; `rank` 1 asks for the next loudest, and so on, when the louder ones turned
+    out to hold no lecture."""
     length = views[0].get("seconds") or 3300
     heard = set()  # views read successfully at least once
     for at in LISTEN_AT:
         loud = {v["url"]: media.loudness(v["url"], length * at) for v in views}
         heard |= {url for url, x in loud.items() if x > media.FAILED_DB}
-        view = max(views, key=lambda v: loud[v["url"]])
-        if loud[view["url"]] >= media.SILENT_DB:
-            return view
+        ranked = sorted(views, key=lambda v: loud[v["url"]], reverse=True)
+        if loud[ranked[0]["url"]] >= media.SILENT_DB:
+            if rank == 0:
+                return ranked[0]
+            if rank >= len(ranked) or loud[ranked[rank]["url"]] < media.SILENT_DB:
+                raise NoLecture(NO_LECTURE_TEXT)
+            return ranked[rank]
     # Silent only if every view could be read: an unreadable one may be the one with the mic.
     if len(heard) < len(views):
         raise RuntimeError("读取录像失败，请稍后重试")
@@ -436,6 +540,8 @@ def _download(lesson_id: int) -> None:
         db.set_lesson(lesson_id, status="login", progress=None)
     except Silent:
         db.set_lesson(lesson_id, status="silent", progress=None, error=SILENT_TEXT)
+    except NoLecture:
+        mark_no_lecture(lesson_id)
     except httpx.TransportError as e:
         log.warning("%s: network error after retries: %r", lesson_id, e)
         db.set_lesson(lesson_id, status="error", error=NETWORK_ERROR)
@@ -457,7 +563,7 @@ def _fetch(lesson_id: int) -> None:
         views = ecnu.video_urls(lesson_id)
         if not views:
             raise RuntimeError("这节课没有回放")
-        view = _pick_view(views)
+        view = _pick_view(views, lesson["view_rank"])
         last = [0.0]
 
         def on_audio(p: float) -> None:
@@ -565,9 +671,17 @@ def _transcribe(lesson_id: int) -> None:
             seg["end"] = round(seg["end"] + offset, 2)
         global _lecture_seconds
         _lecture_seconds = time.time() - started
-        if not segments:
-            db.set_lesson(lesson_id, status="silent", progress=None, error=NO_SPEECH_TEXT, audio_path=None)
+        if not segments or no_lecture(segments, lesson):
+            # Maybe the wrong camera: its track had sound, but not the lecturer's mic. Try the
+            # next loudest; when none is left, there was no class.
             audio.unlink(missing_ok=True)
+            rank = lesson["view_rank"] + 1
+            if rank < len(ecnu.video_urls(lesson_id)):
+                log.info("%s: no lecture on camera %d, trying the next", lesson_id, rank)
+                db.set_lesson(lesson_id, status="queued", progress=None, audio_path=None, want_local=1, view_rank=rank)
+                _wake_download.set()
+            else:
+                mark_no_lecture(lesson_id)
             return
         summary, mindmap = ecnu.platform_summary(lesson_id)
         span = window or (None, None)  # recorded so the page can say what was transcribed

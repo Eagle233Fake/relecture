@@ -36,6 +36,7 @@ struct Lesson: Decodable, Identifiable, ClassTime {
     let has_points: Flag
     let has_polished: Flag
     let has_text: Flag
+    let fresh: Flag
     let cls: Int
     let remaining: Double?
 
@@ -397,7 +398,16 @@ struct ClassRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
-                Text(fmtWhen(lessons)).font(.body.weight(.medium))
+                HStack(spacing: 8) {
+                    Text(fmtWhen(lessons)).font(.body.weight(.medium))
+                    if lessons.contains(where: { $0.fresh.on && $0.status == "done" }) {
+                        Text("新")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(.tint, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                }
                 stateLines
             }
             Spacer(minLength: 12)

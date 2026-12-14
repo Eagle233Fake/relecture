@@ -136,6 +136,22 @@ def terms():
     return sorted(out.values(), key=lambda t: t["code"], reverse=True)
 
 
+@app.post("/api/terms/{code}/fetch")
+def fetch_term(code: str):
+    """Queue every lesson of the term's courses that has a recording and no text yet."""
+    ids = [r[0] for r in db.conn().execute(
+        """SELECT l.id FROM lessons l JOIN courses c ON c.id=l.course_id
+           WHERE c.term=? AND l.has_video=1 AND l.status IN ('new','error')
+             AND (l.transcript IS NULL OR l.transcript='[]') ORDER BY l.begin_time""", (code,))]
+    jobs.enqueue(ids)
+    return {"queued": len(ids)}
+
+
+@app.get("/api/search")
+def search(q: str = ""):
+    return db.search(q)
+
+
 @app.get("/api/courses")
 def courses():
     default = bool(config.load()["asr"].get("trim_to_class"))
@@ -191,8 +207,11 @@ def lesson(lesson_id: int):
 
 @app.get("/api/lessons/{lesson_id}/class")
 def lesson_class(lesson_id: int):
-    """Every lesson of the class this one belongs to, in time order."""
-    return [_lesson(i) for i in db.class_of(lesson_id) or [lesson_id]]
+    """Every lesson of the class this one belongs to, in time order. Opening a class is
+    seeing it: its lessons no longer count as new."""
+    ids = db.class_of(lesson_id) or [lesson_id]
+    db.mark_seen(ids)
+    return [_lesson(i) for i in ids]
 
 
 @app.get("/api/lessons/{lesson_id}/slides")

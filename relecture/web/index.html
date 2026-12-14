@@ -13,6 +13,9 @@
     <mdui-top-app-bar scroll-target="#main">
       <mdui-button-icon id="menu" aria-label="课程列表"><svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg></mdui-button-icon>
       <mdui-top-app-bar-title><a href="#/">Relecture</a></mdui-top-app-bar-title>
+      <form id="search-form" role="search"><mdui-text-field id="search" type="search" variant="outlined" placeholder="搜索文字稿" clearable>
+        <svg slot="icon" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+      </mdui-text-field></form>
       <span id="queue" hidden></span>
       <span id="session">正在检查登录…</span>
       <mdui-button-icon id="sync" hidden aria-label="同步这学期的课程" title="同步这学期的课程"><svg viewBox="0 0 24 24"><path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/></svg></mdui-button-icon>
@@ -21,6 +24,7 @@
     </mdui-top-app-bar>
     <mdui-navigation-drawer id="drawer" open close-on-esc close-on-overlay-click>
       <mdui-select id="term" variant="outlined" hidden></mdui-select>
+      <mdui-button id="term-fetch" variant="text" hidden></mdui-button>
       <mdui-list id="courses"></mdui-list>
     </mdui-navigation-drawer>
     <mdui-layout-main id="main"><div id="page"></div></mdui-layout-main>
@@ -31,9 +35,15 @@
       <dt>往学期</dt>
       <dd>课程栏上方可以选学期。选一个还没获取过的往学期，会自动拉取那学期的课。“同步课程”只同步当前选中的学期。平台会陆续删除旧回放，回放全被删掉的课不会出现，想留的课最好早点获取。</dd>
       <dt>自动获取新回放</dt>
-      <dd>App 开着时，每两小时检查一次本学期有没有新回放，有就获取；开着自动整理时，获取完接着整理。点“同步课程”时也会获取新出现的回放。只获取已经在列表里的课，可以在设置里关掉。</dd>
+      <dd>App 开着时，每两小时检查一次本学期有没有新回放，有就获取；开着自动整理时，获取完接着整理。点“同步课程”时也会获取新出现的回放。只获取已经在列表里的课，可以在设置里关掉。自动获取的课会在课程栏和课程页上标出来，打开看过后标记消失。</dd>
+      <dt>搜索</dt>
+      <dd>右上角的搜索框会搜所有学期的文字稿和课程事项。输入几个词并用空格隔开时，只列出同时包含这几个词的段落。点时间可以跳到文字稿里的对应位置。</dd>
+      <dt>失败重试</dt>
+      <dd>获取或整理失败的课，App 开着时每两小时自动重试一次。每次打开 App 后，同一节最多重试 3 次。</dd>
+      <dt>没有上课</dt>
+      <dd>录像没有声音，或者只录到零星几句杂音（每分钟不到 30 个字），这节就算没有上课：不保留文字稿，也不整理。本机转写时，声音最大的机位如果没录到讲课，会换下一个有声音的机位再转一次。线上文字稿只有杂音时，改在本机转写，也按这个办法换机位。</dd>
       <dt>获取</dt>
-      <dd>每节有线上文字稿就导入，没有就在本机转写。“全部获取”会把这门课还没获取的课都排进队列。</dd>
+      <dd>每节有线上文字稿就导入，没有就在本机转写。“全部获取”把这门课还没获取的课都排进队列；课程栏上方的“获取这学期全部”对这学期的所有课做同样的事。</dd>
       <dt>整理</dt>
       <dd>用大模型处理这次课：
         <ul>

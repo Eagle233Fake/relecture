@@ -74,6 +74,7 @@ struct Point: Decodable, Hashable {
 /// One period as /lessons/{id}/class gives it: the shown version of its text and what came of it.
 struct ClassLesson: Decodable, Identifiable, ClassTime {
     let id: Int
+    let course_id: Int?
     let course_name: String
     let week: Int?
     let begin_time: String?
@@ -451,6 +452,10 @@ struct LessonView: View {
             auto = llm?["auto"] as? Bool ?? true
             ls = got
             items = build(got)
+        }
+        // Opening the class marked its new lessons seen: drop the course's dot.
+        if let cid = ls.first?.course_id, store.courses.first(where: { $0.id == cid })?.fresh ?? 0 > 0 {
+            await store.loadCourses()
         }
     }
 

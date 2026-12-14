@@ -171,9 +171,29 @@ function renderCourses(activeId) {
     .map(
       (c) => `<mdui-list-item rounded href="#/course/${c.id}" ${c.id === activeId ? "active" : ""}
         headline="${esc(c.name)}" description="${esc(c.teachers)}">
-        <span slot="end-icon" class="count" title="已获取的课 / 全部课">${c.classes_done}/${c.classes}</span></mdui-list-item>`
+        <span slot="end-icon" class="fresh">${c.fresh ? `<mdui-badge title="有 ${c.fresh} 节新获取的课还没看"></mdui-badge>` : ""}<span class="count" title="已获取的课 / 全部课">${c.classes_done}/${c.classes}</span></span></mdui-list-item>`
     )
     .join("");
+  renderTermFetch();
+}
+
+// "获取这学期全部": every course of the chosen term, as "全部获取" does for one course.
+function renderTermFetch() {
+  const n = termCourses().reduce((sum, c) => sum + c.to_get, 0);
+  const btn = $("#term-fetch");
+  btn.hidden = !n || termCourses().length < 2;
+  btn.textContent = `获取这学期全部（${n} 节）`;
+  btn.onclick = async () => {
+    if (!(await confirmBox(`把这学期 ${n} 节还没获取的课排进队列？没有线上文字稿的要在本机转写，每节约 6 到 11 分钟。`, "获取"))) return;
+    try {
+      const r = await api(`/terms/${encodeURIComponent(term)}/fetch`, { method: "POST" });
+      toast(`已排进队列 ${r.queued} 节`);
+    } catch (e) {
+      toast(e.message);
+    }
+    await loadCourses();
+    route();
+  };
 }
 
 // ---------- views ----------
@@ -289,7 +309,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 11; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 12; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -336,7 +356,7 @@ async function viewCourse(id) {
       .map(
         (ls, i) => `<mdui-list-item nonclickable>
           <span slot="icon" class="num">${i + 1}</span>
-          <span class="when">${fmtWhen(ls)}</span>
+          <span class="when">${fmtWhen(ls)}${ls.some((l) => l.fresh && l.status === "done") ? `<mdui-badge class="new">新</mdui-badge>` : ""}</span>
           <div slot="description" class="state">${classState(ls)}</div>
           <span slot="end-icon" class="act">${actions(ls)}</span></mdui-list-item>`
       )
@@ -482,6 +502,8 @@ async function viewLesson(id, jumpTo = null) {
   const auto = s.llm?.auto !== false;
   const l0 = ls[0];
   renderCourses(l0.course_id);
+  // Opening the class marked its new lessons seen: drop the course's dot.
+  if (courses.find((c) => c.id === l0.course_id)?.fresh) loadCourses().then(() => renderCourses(l0.course_id));
   const done = ls.filter((l) => l.transcript);
   const anyPolished = done.some((l) => l.polished);
   const original = showOriginal || !anyPolished;
@@ -837,6 +859,37 @@ async function viewSettings() {
   };
 }
 
+// ---------- search ----------
+
+$("#search-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#search").value.trim();
+  if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+});
+$("#search").addEventListener("clear", () => location.hash.startsWith("#/search") && history.back());
+
+function mark(text, words) {
+  const re = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+  return esc(text).replace(re, (m) => `<mark>${m}</mark>`);
+}
+
+async function viewSearch(q) {
+  renderCourses();
+  $("#search").value = q;
+  const words = q.split(/\s+/).filter(Boolean).map(esc);
+  const r = await api(`/search?q=${encodeURIComponent(q)}`);
+  const shown = r.lessons.reduce((n, l) => n + l.hits.length, 0);
+  $("#page").innerHTML = `
+    <h1>搜索“${esc(q)}”</h1>
+    <p class="sub">${r.total ? `${r.lessons.length} 节课里找到 ${r.total} 处${shown < r.total ? "，每节列出前几处" : ""}` : "没有找到。几个词用空格隔开时，要在同一段话里都出现。"}</p>
+    <div class="results">${r.lessons.map((l) => `
+      <mdui-card variant="outlined" class="result">
+        <h2>${esc(l.course)}</h2>
+        <p class="sub">${esc(fmtWhen([l]))}${l.count > l.hits.length ? `，共 ${l.count} 处` : ""}</p>
+        <ol>${l.hits.map((h) => `<li><a href="#/lesson/${l.lesson}?t=${Math.floor(h.start)}"><time>${fmtTs(h.start)}</time></a><span>${mark(h.text, words)}</span></li>`).join("")}</ol>
+      </mdui-card>`).join("")}</div>`;
+}
+
 function viewHome() {
   renderCourses();
   const mine = termCourses();
@@ -859,6 +912,7 @@ function route() {
   else if ((m = h.match(/^\/lesson\/(\d+)\/slides$/))) viewSlides(+m[1]).catch(fail);
   else if ((m = h.match(/^\/lesson\/(\d+)(?:\?t=(\d+))?$/))) viewLesson(+m[1], m[2] != null ? +m[2] : null).catch(fail);
   else if (h === "/settings") viewSettings().catch(fail);
+  else if ((m = h.match(/^\/search\?q=(.*)$/))) viewSearch(decodeURIComponent(m[1])).catch(fail);
   else viewHome();
 }
 

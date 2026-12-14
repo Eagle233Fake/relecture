@@ -9,6 +9,7 @@ enum Route: Hashable {
     case lesson(Int, t: Double? = nil)
     case slides(Int)
     case points(Int)
+    case search(String)
 }
 
 struct Course: Decodable, Identifiable, Hashable {
@@ -19,6 +20,10 @@ struct Course: Decodable, Identifiable, Hashable {
     let classes_done: Int
     var trim: Bool
     let term: String?
+    /// Lessons fetched on their own that the user hasn't opened yet.
+    let fresh: Int
+    /// Lessons "获取" would queue.
+    let to_get: Int
 }
 
 struct Term: Decodable, Identifiable, Hashable {
@@ -161,6 +166,15 @@ final class Store {
         while session.logging_in {
             try? await Task.sleep(for: .seconds(2))
             await loadSession()
+        }
+    }
+
+    /// Queues every lesson of the chosen term that has a recording and no text yet.
+    func fetchTerm() async {
+        await run {
+            let code = term.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? term
+            _ = try await call("terms/\(code)/fetch", method: "POST")
+            courses = try await get("courses")
         }
     }
 

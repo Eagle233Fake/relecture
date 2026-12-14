@@ -90,7 +90,8 @@ def _migrate(c: sqlite3.Connection) -> None:
                       ("want_local", "INTEGER NOT NULL DEFAULT 0"), ("stage_started", "REAL"),
                       ("span_start", "REAL"), ("span_end", "REAL"), ("points", "TEXT"),
                       ("summary_by", "TEXT"), ("ai_status", "TEXT"), ("ai_error", "TEXT"),
-                      ("polished", "TEXT"), ("ai_job", "TEXT")):
+                      ("polished", "TEXT"), ("ai_job", "TEXT"),
+                      ("view_rank", "INTEGER NOT NULL DEFAULT 0"), ("fresh", "INTEGER NOT NULL DEFAULT 0")):
         if col not in have:
             c.execute(f"ALTER TABLE lessons ADD COLUMN {col} {decl}")
     if "p_text" not in have:
@@ -290,7 +291,12 @@ def courses() -> list[dict]:
     """Courses with how many classes they have and in how many every recorded period has text."""
     out = [dict(r) for r in conn().execute("SELECT * FROM courses ORDER BY term DESC, name")]
     for c in out:
-        groups = classes(lessons(c["id"]))
+        rows = lessons(c["id"])
+        # Lessons fetched on their own (a new recording) that the user hasn't opened yet.
+        c["fresh"] = sum(1 for l in rows if l["fresh"] and l["status"] == "done")
+        # Lessons "获取" would queue: a recording, no text, not fetched or failed.
+        c["to_get"] = sum(1 for l in rows if l["has_video"] and not l["has_text"] and l["status"] in ("new", "error"))
+        groups = classes(rows)
         # A class whose recordings are all silent has nothing to get; it isn't counted.
         groups = [g for g in groups if not all(l["status"] == "silent" for l in g if l["has_video"])
                   or not any(l["has_video"] for l in g)]
@@ -305,7 +311,7 @@ def courses() -> list[dict]:
 def lessons(course_id: int) -> list[dict]:
     rows = conn().execute(
         """SELECT id, course_id, week, begin_time, end_time, has_video, status, progress, error,
-                  platform_text, source, stage_started, span_start, span_end, ai_job, ai_status, ai_error,
+                  platform_text, source, stage_started, fresh, span_start, span_end, ai_job, ai_status, ai_error,
                   points IS NOT NULL AS has_points, polished IS NOT NULL AS has_polished,
                   summary IS NOT NULL AS has_summary, class_summary IS NOT NULL AS has_class_summary,
                   transcript IS NOT NULL AND transcript != '[]' AS has_text,
@@ -466,3 +472,66 @@ def count_downloaded() -> int:
 def next_downloaded() -> int | None:
     r = conn().execute("SELECT id FROM lessons WHERE status='downloaded' ORDER BY updated_at LIMIT 1").fetchone()
     return r[0] if r else None
+
+
+def mark_seen(lesson_ids: list[int]) -> None:
+    """The user opened these lessons: they no longer count as new."""
+    with tx() as c:
+        c.executemany("UPDATE lessons SET fresh=0 WHERE id=? AND fresh=1", [(i,) for i in lesson_ids])
+
+
+def data_version() -> int:
+    """Which one-time data fixes have run (SQLite's user_version)."""
+    return conn().execute("PRAGMA user_version").fetchone()[0]
+
+
+def set_data_version(v: int) -> None:
+    conn().execute(f"PRAGMA user_version={int(v)}")
+    conn().commit()
+
+
+# ---------- search ----------
+#
+# A linear scan over the texts shown, kept in memory and reloaded per lesson when it changes.
+# A few hundred lectures are a few MB of text; scanning them takes tens of milliseconds, and
+# unlike a full-text index it finds any substring, which Chinese (no spaces between words) needs.
+
+_texts: dict[int, tuple[str, list[tuple[float, str, str]]]] = {}  # id -> (updated_at, [(start, text, folded)])
+
+
+def _searchable(lesson_id: int, updated_at: str) -> list[tuple[float, str, str]]:
+    have = _texts.get(lesson_id)
+    if have and have[0] == updated_at:
+        return have[1]
+    r = conn().execute("SELECT COALESCE(polished, transcript) AS text, points FROM lessons WHERE id=?",
+                       (lesson_id,)).fetchone()
+    items = [(s["start"], s["text"]) for s in json.loads(r["text"] or "[]")]
+    items += [(p.get("start") or 0, p.get("text") or "") for p in json.loads(r["points"] or "[]")]
+    out = [(start, text, text.casefold()) for start, text in items if text]
+    _texts[lesson_id] = (updated_at, out)
+    return out
+
+
+def search(query: str, per_lesson: int = 5, max_lessons: int = 100) -> dict:
+    """Lessons whose shown text or course items contain every word of `query` (split on
+    spaces) in one passage, newest first, each with its first few passages."""
+    words = [w.casefold() for w in query.split()]
+    if not words:
+        return {"lessons": [], "total": 0}
+    rows = conn().execute(
+        """SELECT l.id, l.updated_at, l.course_id, l.begin_time, l.end_time, l.week, c.name AS course, c.term
+           FROM lessons l JOIN courses c ON c.id=l.course_id
+           WHERE l.transcript IS NOT NULL AND l.transcript != '[]' ORDER BY l.begin_time DESC""").fetchall()
+    out, total = [], 0
+    for r in rows:
+        hits = [(start, text) for start, text, folded in _searchable(r["id"], r["updated_at"])
+                if all(w in folded for w in words)]
+        if not hits:
+            continue
+        total += len(hits)
+        if len(out) < max_lessons:
+            hits.sort()
+            out.append({"lesson": r["id"], "course_id": r["course_id"], "course": r["course"], "term": r["term"],
+                        "begin_time": r["begin_time"], "end_time": r["end_time"], "week": r["week"],
+                        "count": len(hits), "hits": [{"start": s, "text": t} for s, t in hits[:per_lesson]]})
+    return {"lessons": out, "total": total}

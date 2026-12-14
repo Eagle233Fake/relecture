@@ -5,6 +5,10 @@ import SwiftUI
 struct ContentView: View {
     @State var store: Store
     @State private var selection: Course.ID?
+    @State private var query = ""
+    @State private var confirmFetch = false
+
+    private var toGet: Int { store.termCourses.reduce(0) { $0 + $1.to_get } }
 
     private func chooseTerm(_ code: String) {
         guard code != store.term else { return }
@@ -22,14 +26,25 @@ struct ContentView: View {
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 400)
             .safeAreaInset(edge: .top) {
-                if store.terms.count > 1 {
-                    Picker("学期", selection: Binding(get: { store.term }, set: chooseTerm)) {
-                        ForEach(store.terms) { Text($0.name).tag($0.code) }
+                VStack(alignment: .leading, spacing: 6) {
+                    if store.terms.count > 1 {
+                        Picker("学期", selection: Binding(get: { store.term }, set: chooseTerm)) {
+                            ForEach(store.terms) { Text($0.name).tag($0.code) }
+                        }
+                        .labelsHidden()
                     }
-                    .labelsHidden()
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
+                    if toGet > 0 && store.termCourses.count > 1 {
+                        Button("获取这学期全部（\(toGet) 节）") { confirmFetch = true }
+                            .buttonStyle(.link)
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+            }
+            .confirmationDialog("把这学期 \(toGet) 节还没获取的课排进队列？", isPresented: $confirmFetch) {
+                Button("获取") { Task { await store.fetchTerm() } }
+            } message: {
+                Text("没有线上文字稿的要在本机转写，每节约 6 到 11 分钟。")
             }
             .overlay {
                 if store.syncing && store.termCourses.isEmpty {
@@ -48,19 +63,29 @@ struct ContentView: View {
             }
         } detail: {
             NavigationStack(path: $store.path) {
-                if let id = selection, store.courses.contains(where: { $0.id == id }) {
-                    CourseView(courseID: id).id(id)
-                        .navigationDestination(for: Route.self) { route in
-                            switch route {
-                            case .lesson(let id, let t): LessonView(lessonID: id, jumpTo: t)
-                            case .slides(let id): SlidesView(lessonID: id)
-                            case .points(let id): PointsView(courseID: id)
-                            }
-                        }
-                } else {
-                    ContentUnavailableView("选择一门课", systemImage: "sidebar.left")
+                Group {
+                    if let id = selection, store.courses.contains(where: { $0.id == id }) {
+                        CourseView(courseID: id).id(id)
+                    } else {
+                        ContentUnavailableView("选择一门课", systemImage: "sidebar.left")
+                    }
+                }
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .lesson(let id, let t): LessonView(lessonID: id, jumpTo: t)
+                    case .slides(let id): SlidesView(lessonID: id)
+                    case .points(let id): PointsView(courseID: id)
+                    case .search(let q): SearchView(query: q)
+                    }
                 }
             }
+        }
+        .searchable(text: $query, placement: .toolbar, prompt: "搜索文字稿")
+        .onSubmit(of: .search) {
+            let q = query.trimmingCharacters(in: .whitespaces)
+            guard !q.isEmpty else { return }
+            if case .search = store.path.last { store.path.removeLast() }
+            store.path.append(.search(q))
         }
         .onChange(of: selection) { store.path = [] }
         .onChange(of: store.termCourses) {
@@ -150,6 +175,10 @@ struct CourseRow: View {
                 }
             }
             Spacer(minLength: 8)
+            if course.fresh > 0 {
+                Circle().fill(.tint).frame(width: 7, height: 7)
+                    .help("有 \(course.fresh) 节新获取的课还没看")
+            }
             Text("\(course.classes_done)/\(course.classes)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
