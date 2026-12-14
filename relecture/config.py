@@ -35,6 +35,9 @@ DEFAULTS: dict = {
         "api_key": "",
         "model": "whisper-1",
         "trim_to_class": False,  # skip the recording's minutes outside class time
+        # While the app is open, check the current term every few hours and get recordings
+        # that appeared since the last check
+        "auto_fetch": True,
     },
     # seen_intro: version of the course-page explainer last shown; original: show the
     # recognizer's transcript instead of the polished one; icon: the Dock icon's style (dock.STYLES)

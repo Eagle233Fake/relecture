@@ -289,7 +289,7 @@ function classState(ls) {
 }
 
 let introChecked = false;
-const INTRO_VERSION = 10; // bump when the explainer gains something worth showing again
+const INTRO_VERSION = 11; // bump when the explainer gains something worth showing again
 
 async function maybeShowIntro() {
   if (introChecked) return;
@@ -668,6 +668,8 @@ async function viewSettings() {
         </div>
         <label class="switch-row">只转写上课时间<mdui-switch id="trim-default" ${s.asr.trim_to_class ? "checked" : ""}></mdui-switch></label>
         <p class="sub">不转下课后多录的几分钟，以及当天第一节课前的几分钟。</p>
+        <label class="switch-row">自动获取新回放<mdui-switch id="auto-fetch" ${s.asr.auto_fetch !== false ? "checked" : ""}></mdui-switch></label>
+        <p class="sub">App 开着时，每两小时检查一次本学期有没有新回放，有就获取。</p>
       </section>
       <section>
         <h2>大模型</h2>
@@ -765,6 +767,7 @@ async function viewSettings() {
       out[sec][key] = el.value;
     });
     out.asr.trim_to_class = $("#trim-default").checked;
+    out.asr.auto_fetch = $("#auto-fetch").checked;
     out.llm.auto = $("#auto").checked;
     out.llm.kinds = [...f.querySelectorAll(".kinds mdui-checkbox")].filter((c) => c.checked).map((c) => c.value);
     return out;

@@ -293,6 +293,59 @@ def use_version(lesson_id: int, source: str) -> str:
     return "fetching"
 
 
+# ---------- syncing ----------
+
+
+def sync_term(code: str | None = None) -> dict | None:
+    """Fetch a term's courses and lessons from the platform (the current term when `code` is
+    None); None if the platform has no such term. With automatic fetching on, recordings
+    that appeared since the last sync, in courses already here, are queued."""
+    terms = ecnu.terms()
+    term = next((t for t in terms if (t["code"] == code if code else t["current"])), None)
+    if term is None:
+        return None
+    courses = ecnu.my_courses() if term["current"] else ecnu.term_courses(term)
+    known = {r[0] for r in db.conn().execute("SELECT id FROM courses")}
+    had_video = {r[0]: r[1] for r in db.conn().execute("SELECT id, has_video FROM lessons")}
+    n, appeared = 0, []
+    for c in courses:
+        lessons = ecnu.lessons(c["id"])
+        # The platform deletes recordings after a while; a past course with none left is skipped.
+        if not lessons and not term["current"]:
+            continue
+        db.upsert_course(c["id"], c["name"], c["teachers"], term["code"])
+        for lesson in lessons:
+            db.upsert_lesson(lesson)
+            if c["id"] in known and lesson["has_video"] and not had_video.get(lesson["id"]):
+                appeared.append(lesson["id"])
+        n += 1
+    new = []
+    if appeared and config.load()["asr"].get("auto_fetch", True):
+        new = [lid for lid in appeared if (db.lesson(lid) or {}).get("status") == "new"]
+        log.info("new recordings: %s", new)
+        enqueue(new)
+    return {"courses": n, "listed": len(courses), "term": term["code"], "fetched": len(new)}
+
+
+SYNC_EVERY = 2 * 3600  # recordings show up some hours after class
+
+
+def _sync_loop() -> None:
+    """While the app is open, sync the current term every few hours so new recordings get
+    fetched without the user pressing anything. Skipped while signed out: it must not open
+    a login window by itself."""
+    time.sleep(120)
+    while True:
+        if config.load()["asr"].get("auto_fetch", True) and not ecnu.needs_login():
+            try:
+                sync_term()
+            except ecnu.NotLoggedIn:
+                pass
+            except Exception:
+                log.exception("automatic sync failed")
+        time.sleep(SYNC_EVERY)
+
+
 def _resume_after_login() -> None:
     """Lessons that stopped because the login had expired go back in the queue."""
     rows = db.conn().execute("SELECT id, want_local FROM lessons WHERE status='login'").fetchall()
@@ -322,6 +375,7 @@ def start() -> None:
             course_overview(c["id"])
     threading.Thread(target=_download_loop, name="relecture-download", daemon=True).start()
     threading.Thread(target=_transcribe_loop, name="relecture-transcribe", daemon=True).start()
+    threading.Thread(target=_sync_loop, name="relecture-sync", daemon=True).start()
     _wake_download.set()
     _wake_transcribe.set()
 

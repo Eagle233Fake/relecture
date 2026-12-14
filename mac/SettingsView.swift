@@ -14,6 +14,7 @@ struct SettingsView: View {
     @State private var asrHasKey = false
     @State private var asrModel = ""
     @State private var trimDefault = false
+    @State private var autoFetch = true
     @State private var llmBase = ""
     @State private var llmKey = ""
     @State private var llmHasKey = false
@@ -53,6 +54,10 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle("只转写上课时间", isOn: $trimDefault)
                     Text("不转下课后多录的几分钟，以及当天第一节课前的几分钟。").font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("自动获取新回放", isOn: $autoFetch)
+                    Text("App 开着时，每两小时检查一次本学期有没有新回放，有就获取。").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section("大模型") {
@@ -197,6 +202,7 @@ struct SettingsView: View {
             asrHasKey = asr["has_key"] as? Bool ?? false
             asrModel = asr["model"] as? String ?? ""
             trimDefault = asr["trim_to_class"] as? Bool ?? false
+            autoFetch = asr["auto_fetch"] as? Bool ?? true
             llmBase = llm["base_url"] as? String ?? ""
             llmHasKey = llm["has_key"] as? Bool ?? false
             llmModel = llm["model"] as? String ?? ""
@@ -215,7 +221,7 @@ struct SettingsView: View {
 
     private func collect() -> [String: Any] {
         var asr: [String: Any] = ["mode": asrMode, "local_model": localModel, "base_url": asrBase, "model": asrModel,
-                                  "trim_to_class": trimDefault]
+                                  "trim_to_class": trimDefault, "auto_fetch": autoFetch]
         var llm: [String: Any] = ["base_url": llmBase, "model": llmModel, "auto": auto,
                                   "kinds": Self.kindNames.map(\.0).filter(kinds.contains)]
         // A blank key field keeps the saved key.
@@ -295,7 +301,7 @@ struct SettingsView: View {
 struct IntroView: View {
     @Environment(\.dismiss) private var dismiss
 
-    static let version = 10  // INTRO_VERSION in app.js
+    static let version = 11  // INTRO_VERSION in app.js
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -304,6 +310,7 @@ struct IntroView: View {
                     Text("怎么用").font(.title.weight(.semibold))
                     Text("同一天连着上的几节算一次课，在列表里合成一行。每节的文字稿有两种来源：线上文字稿由学校平台自动生成；本机转写在这台 Mac 上完成，录音不上传，每节大约 6 到 11 分钟，第一次会先下载约 1.6 GB 的语音模型。")
                     entry("往学期", "课程栏上方可以选学期。选一个还没获取过的往学期，会自动拉取那学期的课。“同步课程”只同步当前选中的学期。平台会陆续删除旧回放，回放全被删掉的课不会出现，想留的课最好早点获取。")
+                    entry("自动获取新回放", "App 开着时，每两小时检查一次本学期有没有新回放，有就获取；开着自动整理时，获取完接着整理。点“同步课程”时也会获取新出现的回放。只获取已经在列表里的课，可以在设置里关掉。")
                     entry("获取", "每节有线上文字稿就导入，没有就在本机转写。“全部获取”会把这门课还没获取的课都排进队列。")
                     entry("整理", "用大模型处理这次课：", bullets: [
                         "每一节：改正错别字、同音字、专有名词和标点。线上文字稿也是语音识别出来的，同样会润色。原文都保留，阅读页可以切回原文。",

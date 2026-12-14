@@ -112,26 +112,10 @@ class SyncBody(BaseModel):
 
 @app.post("/api/sync")
 def sync(body: SyncBody | None = None):
-    terms = _platform_call(ecnu.terms)
-    want = body.term if body and body.term else None
-    term = next((t for t in terms if (t["code"] == want if want else t["current"])), None)
-    if term is None:
+    r = _platform_call(jobs.sync_term, body.term if body else None)
+    if r is None:
         raise HTTPException(404, "课程平台上没有这个学期")
-    if term["current"]:
-        courses = _platform_call(ecnu.my_courses)
-    else:
-        courses = _platform_call(ecnu.term_courses, term)
-    n = 0
-    for c in courses:
-        lessons = _platform_call(ecnu.lessons, c["id"])
-        # The platform deletes recordings after a while; a past course with none left is skipped.
-        if not lessons and not term["current"]:
-            continue
-        db.upsert_course(c["id"], c["name"], c["teachers"], term["code"])
-        for lesson in lessons:
-            db.upsert_lesson(lesson)
-        n += 1
-    return {"courses": n, "listed": len(courses), "term": term["code"]}
+    return r
 
 
 @app.get("/api/terms")
