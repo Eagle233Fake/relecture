@@ -70,6 +70,7 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
     try:
         deadline = time.monotonic() + (25 if hidden else timeout_s)
         nudge_after, last_url, nudged, seen = 0.0, "", False, ""
+        gateway_retries = 0
         while time.monotonic() < deadline:
             if closed.is_set():
                 raise NotLoggedIn("登录窗口被关闭")
@@ -91,6 +92,18 @@ def login(hidden: bool = False, timeout_s: int = 300) -> None:
                     log.warning("got JWT but API probe failed")
             elif hidden and "sso.ecnu.edu.cn/login" in url:
                 raise NeedInteractive()
+            elif "sfwg.ecnu.edu.cn/login/error" in url or "sfwg.ecnu.edu.cn/siteNav" in url:
+                # The gateway sometimes fails its own redirect back ("返回地址无效") although the
+                # password went through and its session is alive. Open the platform again: first
+                # through the gateway, then the UI itself, whose own CAS login rides on the live
+                # SSO session.
+                if gateway_retries < 2:
+                    target = ENTRY if gateway_retries == 0 else UI
+                    gateway_retries += 1
+                    log.info("gateway could not send us back, opening %s", target)
+                    win.load_url(target)
+                    time.sleep(3)
+                    continue
             elif "sso-self.ecnu.edu.cn" in url:
                 # SSO sometimes lands on its self-service portal instead of following the
                 # service redirect, and stays on /cas-success/?ticket=... Jumping away
